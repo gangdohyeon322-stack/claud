@@ -29,6 +29,8 @@
 - **코랩 디스크(`/content`)는 임시입니다.** 세션이 끝나거나 런타임을 바꾸면 모두 지워집니다. 오래 남길 것은 반드시 **구글 드라이브**에 백업합니다.
 - **서버는 코랩 안에서 돌고, 웹 화면은 외부 주소(cloudflared)로 엽니다.** 이 주소는 인터넷에 공개되므로 PIN을 길게 정하고, 다 쓰면 끕니다.
 - **데이터베이스(`learnbox.db`)는 드라이브에서 직접 쓰지 않습니다.** 드라이브에서 쓰면 불안정할 수 있어서, 코랩 디스크로 복사해 쓰고 끝날 때 드라이브로 백업합니다.
+- **백업은 서버와 작업이 모두 끝난 뒤, 10장의 백업 스크립트로만 하세요.** 쓰는 중인 DB를 `cp`로 복사하면 백업이 깨질 수 있습니다(`database disk image is malformed`). 백업 뒤에는 검사까지 합니다.
+- **여러 줄 코드는 `!python -c "..."`에 넣지 마세요.** 따옴표와 줄바꿈 때문에 오류가 납니다. `%%writefile 파일이름` 셀로 저장한 뒤 `!python 파일이름`으로 실행합니다(이 매뉴얼의 여러 줄 코드가 모두 이 방식입니다).
 - **셀은 위에서부터 하나씩** 실행하고, 각 셀의 "확인" 결과가 나온 뒤 다음으로 넘어갑니다.
 
 이 매뉴얼에서 쓰는 경로:
@@ -38,7 +40,7 @@
 | 프로그램 코드 | `/content/claud` |
 | 작업 데이터 | `/content/data` |
 | 드라이브 폴더 | `/content/drive/MyDrive/LearnBox` |
-| 백업 | `/content/drive/MyDrive/LearnBox/backup` |
+| 백업(최신본) | `/content/drive/MyDrive/LearnBox/최신` |
 | 체크포인트 | `/content/drive/MyDrive/LearnBox/ckpt` |
 
 ---
@@ -64,7 +66,9 @@
     data.zip
 ```
 
-> 폴더 이름은 **대소문자까지** 정확히 `LearnBox`여야 합니다. 위치가 헷갈리면 4-4의 `find` 셀로 찾을 수 있습니다.
+> 폴더 이름은 **대소문자까지** 정확히 `LearnBox`여야 합니다. 위치가 헷갈리면 4-5의 `find` 셀로 찾을 수 있습니다.
+
+> `data.zip`은 LearnBox 서버를 **끈 상태에서** 압축하세요. 켜 놓고 압축하면 DB가 깨질 수 있습니다. 1GB가 넘는 원본 자료 파일(jsonl 등)은 `data.zip`에 넣지 말고 [9-3](#9-3-파일-가져오기)의 방법으로 따로 가져옵니다.
 
 ---
 
@@ -128,10 +132,9 @@ drive.mount('/content/drive')
 ```
 !pip install -q -r /content/claud/requirements.txt -r /content/claud/requirements-train.txt
 ```
-- 지운 뒤에는 **런타임 → 세션 다시 시작**을 누르고, 4-4 설치 셀을 다시 실행하세요.
+- 지운 뒤에는 **런타임 → 세션 다시 시작**을 누르고, 4-4 설치 셀을 **한 번만** 다시 실행하세요. 설치를 바꾼 뒤 세션을 다시 시작하지 않으면 새 버전이 적용되지 않아 같은 오류가 납니다.
 - `torchao`는 **지우는 방법만** 쓰세요. `pip install -U torchao`로 최신 버전을 깔면 다른 라이브러리와 또 충돌할 수 있습니다.
-- 설치를 바꾼 뒤에는 **런타임 → 세션 다시 시작**을 해야 새 버전이 적용됩니다. 다시 시작하지 않은 상태에서 학습하면 같은 오류가 날 수 있습니다.
-- LoRA가 갑자기 막히면 `torch`, `torch_tpu`, `torchao`를 따로 다시 깔지 말고, 세션을 다시 시작한 뒤 4-4 설치 셀 한 번만 실행하세요.
+- LoRA가 갑자기 막히면 `torch`, `torch_tpu`, `torchao`를 따로 다시 깔지 마세요. 세션을 다시 시작한 뒤 4-4 설치 셀 한 번만 실행합니다.
 - 설치 뒤 확인: `!cd /content/claud && python -c "import torch, transformers, peft; print('OK', transformers.__version__, peft.__version__)"`
 
 TPU 패키지 확인과 설치 (모든 런타임에서 실행해도 됨):
@@ -256,18 +259,25 @@ TPU 확인 (TPU 런타임일 때만, 서버를 켜기 전에):
 
 ### 백업에서 복원
 
+**먼저 백업 DB가 멀쩡한지 검사합니다.** 깨진 백업을 복원하면 같은 오류가 반복됩니다.
 ```
-!mkdir -p /content/data/models
-!cp /content/drive/MyDrive/LearnBox/backup/learnbox.db /content/drive/MyDrive/LearnBox/backup/config.json /content/data/
-!cp -r /content/drive/MyDrive/LearnBox/backup/models/* /content/data/models/ 2>/dev/null
-!ls /content/data /content/data/models
+!python -c "import sqlite3; c=sqlite3.connect('/content/drive/MyDrive/LearnBox/최신/learnbox.db'); print(c.execute('PRAGMA integrity_check').fetchone()[0]); print('문서', c.execute('SELECT COUNT(*) FROM documents').fetchone()[0])"
 ```
-**확인:** `config.json`, `learnbox.db`와 모델 폴더(`tiny-…`)가 보이면 성공.
+`ok`와 문서 수가 나오면 복원합니다. 오류가 나면 그 백업은 쓰지 말고 [12장](#12-문제-해결)의 `database disk image is malformed`를 보세요.
 
-> 예전 백업에서 모델 폴더(`tiny-…`)가 `backup/models/`가 아니라 `backup/` 바로 아래에 있다면:
-> ```
-> !cp -r /content/drive/MyDrive/LearnBox/backup/tiny-* /content/data/models/ 2>/dev/null
-> ```
+```
+!mkdir -p /content/data
+!cp "/content/drive/MyDrive/LearnBox/최신/learnbox.db" "/content/drive/MyDrive/LearnBox/최신/config.json" /content/data/
+!cp -r "/content/drive/MyDrive/LearnBox/최신/models" /content/data/ 2>/dev/null
+!cp -r "/content/drive/MyDrive/LearnBox/최신/files" /content/data/ 2>/dev/null
+!ls /content/data
+```
+**확인:** `config.json`, `learnbox.db`와 `models` 폴더가 보이면 성공. 복원한 DB도 한 번 더 검사하세요:
+```
+!python -c "import sqlite3; c=sqlite3.connect('/content/data/learnbox.db'); print(c.execute('PRAGMA integrity_check').fetchone()[0])"
+```
+
+> 예전에 `LearnBox/backup` 폴더에 백업했다면 위 경로의 `최신`을 `backup`으로 바꿔 같은 방법으로 복원합니다. 이 경우에도 먼저 검사하세요. 예전 백업에서 모델 폴더(`tiny-…`)가 `backup/` 바로 아래에 있다면 `!cp -r /content/drive/MyDrive/LearnBox/backup/tiny-* /content/data/models/`로 옮깁니다.
 
 ---
 
@@ -281,8 +291,9 @@ TPU 확인 (TPU 런타임일 때만, 서버를 켜기 전에):
 | 탭 | 할 수 있는 일 |
 |---|---|
 | 검색 | 자료 검색, 질문하기(검색만·소형 AI·LoRA·온라인·온보드) |
+| 대화 | 챗봇과 여러 번 주고받는 대화(LoRA), 챗봇 이름·말투 설정(관리자), 학습 자료 참고 켜기/끄기 |
 | 자료 | 링크 수집, 실시간 검색 수집, 파일 올리기, 예약 목록, 문서 삭제(관리자) |
-| 학습 | 자율 학습, 소형 AI 학습, LoRA 학습, 의미 검색 색인, 이 기기에서 학습 |
+| 학습 | 자율 학습, 소형 AI 학습, LoRA 학습, 의미 검색 색인, Q&A·대화 학습 데이터 만들기, 이 기기에서 학습 |
 | 모델 | 학습한 모델 보기, 이 기기로 받기, 생성 시험 |
 | 작업 | 진행 상황, **일시정지 · 재개 · 지금까지 저장하고 끝내기 · 취소 · 이어서 재개** |
 | 관리 | 설정(수집 허용 시간, 검색 제공자, 학습 중간 저장 위치 등), 내보내기, 감사 기록 |
@@ -429,16 +440,108 @@ TPU 세션 시간이 끝나 끊긴 학습을 다음날 T4에서, T4에서 끊긴
 
 ### 9-3. 파일 가져오기
 
-웹: [자료] 탭 → 파일 선택(끌어다 놓기). txt, md, csv, json, jsonl, html, xml, pdf, docx 지원.
+웹: [자료] 탭 → 파일 선택(끌어다 놓기). txt, md, csv, tsv, json, jsonl, html, xml, pdf(글자가 있는 PDF만), docx(본문 문단만), srt, log 지원. `.doc`, `.hwp`, 스캔 PDF, `.pptx`는 안 됩니다(먼저 docx나 txt로 바꾸세요).
+
+**한도 (기본값)**
+- 파일 하나 최대 **50MB**
+- 파일 하나당 최대 **5,000개 문서** (jsonl은 한 줄이 문서 하나입니다. 넘는 부분은 말없이 잘립니다.)
+
+**웹으로 올릴 때**
+- 웹 업로드는 코랩 외부 주소(터널)를 거치므로 큰 파일은 `올리지 못했습니다 (연결이 끊겼습니다)`로 실패합니다. 한도 설정을 올려도 해결되지 않습니다.
+- 그래서 **40MB 이하로 나눈 조각**을 올리세요. 조각 하나가 4,000문서를 넘지 않게 나누면 한도 설정을 바꿀 필요가 없습니다.
+- 같은 조각을 두 번 올려도 괜찮습니다(아래).
+
+**같은 파일을 올리면**
+- 내용이 바이트까지 같은 파일은 이름이 달라도 `이미 가져온 파일입니다`로 건너뜁니다(저장하지 않음).
+- 내용만 같은 다른 파일(예: txt와 docx로 따로 저장), 같은 문장이 여러 파일에 있는 경우는 **걸러지지 않습니다.** 문장 단위 중복 제거는 [9-10](#9-10-자료-정제-중복-제거)에서 합니다.
+
+**큰 파일은 경로로 가져오기 (코랩)**
+코랩은 PC의 디스크를 볼 수 없습니다. 파일을 먼저 **구글 드라이브에 직접** 올리세요(drive.google.com 또는 Google Drive 데스크톱 앱, LearnBox 웹 화면 말고). 그다음:
+
+1. 서버를 끄고 한도를 올립니다.
+```
+!pkill -f "[l]earnbox --data"
+```
+```
+%%writefile /content/set_ingest.py
+from learnbox.config import Config
+c = Config('/content/data')
+c.update({'ingest': {'max_file_mb': 2048, 'max_docs_per_file': 2000000}})
+print(c['ingest'])
+```
+```
+!cd /content/claud && PYTHONPATH=/content/claud python /content/set_ingest.py
+```
+`{'max_file_mb': 2048, 'max_docs_per_file': 2000000}`이 나오면 적용된 것입니다.
+
+2. 드라이브에서 `/content`로 복사하고 가져옵니다(고RAM 런타임 권장).
+```
+!mkdir -p /content/input
+!cp "/content/drive/MyDrive/LearnBox/raw_crawled.jsonl" /content/input/
+!ls -lh /content/input
+!cd /content/claud && python -m learnbox --data /content/data ingest "/content/input/raw_crawled.jsonl"
+```
+- `cp`에서 `No such file`이 나오면 파일 위치가 다른 것입니다: `!find /content/drive/MyDrive -name "raw_crawled*" 2>/dev/null`
+- 이름이 `.gz`로 끝나면 `!gunzip -k 파일이름.gz`로 먼저 풉니다(`.gz`는 가져올 수 없음).
+- 명령에 공백이 있는 경로는 큰따옴표로 감쌉니다.
+
+3. 메모리가 부족해 멈추면 나눠서 가져옵니다(한도를 올리지 않아도 됩니다).
+```
+!cd /content/input && split -l 4000 -d raw_crawled.jsonl part_
+!cd /content/claud && for f in /content/input/part_*; do python -m learnbox --data /content/data ingest "$f"; done
+```
+
+4. 끝나면 확인하고, 백업합니다([10장](#10-백업)).
+```
+!cd /content/claud && python -m learnbox --data /content/data status
+```
+- 가져오기가 끝나기 전에는 서버를 켜지 마세요(같은 DB를 동시에 쓰면 깨질 수 있음).
+- 한도는 끝난 뒤 되돌려도 되고(`max_file_mb` 50, `max_docs_per_file` 5000) 그대로 둬도 됩니다.
+
+**문서는 지웠는데 같은 파일이 "이미 가져온 파일"로 막힐 때**
+문서를 지워도 파일 기록(지문)이 남아 있어서입니다. 서버를 끄고, 문서가 없는 파일 기록만 지웁니다.
+```
+%%writefile /content/fix_files.py
+import sqlite3
+c = sqlite3.connect('/content/data/learnbox.db')
+n = c.execute('DELETE FROM files WHERE id NOT IN (SELECT file_id FROM documents WHERE file_id IS NOT NULL)').rowcount
+c.commit()
+print('지운 파일 기록', n)
+```
+```
+!pkill -f "[l]earnbox --data"
+!python /content/fix_files.py
+```
+- `database is locked`가 나오면 [12장](#12-문제-해결)을 보세요. 이 작업 전에 현재 DB를 백업해 두세요.
 
 ### 9-4. 의미 검색 색인 (뜻이 비슷한 글 찾기)
 
 ```
 !cd /content/claud && python -m learnbox --data /content/data index-embeddings
 ```
-- 학습과 별개입니다. 검색 품질을 높입니다.
-- 중간에 멈춰도 다시 실행하면 이어서 만듭니다.
-- 자료를 추가했으면 다시 실행하세요. 색인은 `learnbox.db`에 들어가므로 백업하면 같이 보관됩니다.
+- 학습과 별개입니다. 검색 품질과 LoRA·대화의 자료 참고 품질을 높입니다. 학습 결과에는 영향이 없습니다.
+- 중간에 멈춰도 다시 실행하면 이어서 만듭니다. 자료를 추가했으면 다시 실행하세요(새 부분만 계산).
+- 색인은 `learnbox.db`에 들어가므로 백업하면 같이 보관됩니다.
+
+**GPU로 하려면 (중요)**
+기본 설정은 CPU로 색인합니다. GPU 런타임이어도 설정이 없으면 GPU를 쓰지 않습니다. 서버를 끄고 설정을 바꾸세요.
+```
+%%writefile /content/set_emb.py
+from learnbox.config import Config
+c = Config('/content/data')
+c.update({'embeddings': {'device': 'auto'}})
+print(c['embeddings'])
+```
+```
+!pkill -f "[l]earnbox --data"
+!cd /content/claud && PYTHONPATH=/content/claud python /content/set_emb.py
+```
+색인을 돌리는 동안 다른 셀에서 GPU 사용을 확인합니다:
+```
+!nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv
+```
+- 걸리는 시간(추정): T4에서 약 16만 조각이 30분~1시간, CPU에서는 몇 시간~하루. 먼저 조금 돌려 1,000개에 걸린 시간을 재면 전체 시간을 계산할 수 있습니다.
+- **TPU는 색인에 쓰이지 않습니다.** TPU 런타임이라면 색인은 CPU로 합니다. 색인은 학습을 마친 뒤 T4 런타임에서 따로 돌리는 것을 권합니다.
 
 ### 9-5. 질문하기
 
@@ -462,8 +565,6 @@ TPU 세션 시간이 끝나 끊긴 학습을 다음날 T4에서, T4에서 끊긴
 
 [모델] 탭 → **이 기기로 받기** → 휴대폰 브라우저에서 생성. (외부 주소로 휴대폰에서 접속)
 
----
-
 ### 9-8. 챗봇과 대화하기 (LoRA)
 
 웹: [대화] 탭에서 이름을 정하고(관리자, '챗봇 이름·말투') 말을 걸면 됩니다. "안녕 넌 누구야" → "저는 ○○입니다".
@@ -473,40 +574,231 @@ TPU 세션 시간이 끝나 끊긴 학습을 다음날 T4에서, T4에서 끊긴
 2. LoRA 학습 ('대화 학습 데이터도 사용'이 켜져 있으면 함께 학습)
 3. 작업 카드의 **정체성 시험 N%** 확인 (시스템 지시문 없이도 이름을 말하는 비율)
 
+- 정체성 질문은 같은 답을 반복해서 학습하므로 **외우는** 성격이 큽니다. 질문 표현이 달라도 비슷하게 답하지만, 같은 답만 나오면 단계를 줄이세요.
+- 이름을 바꿨으면 대화 학습 데이터를 다시 만들고 다시 학습하세요.
+- 같은 문장이 반복되는 적은 자료로 단계를 많이 돌리면 모델이 자료를 그대로 외워 되풀이합니다. 평가 손실이 0에 가깝게 떨어지면 단계를 줄이세요.
+- 0.5B 모델은 한국어 대화가 서툽니다. 1.5B 이상을 권합니다(3B는 비상업 라이선스).
+
 셀 명령 (서버를 끈 상태에서):
 ```
 !cd /content/claud && python -m learnbox --data /content/data build-chat
 !cd /content/claud && python -m learnbox --data /content/data chat -m "안녕 넌 누구야" -m "고구려 수도는 어디였어?"
 ```
-- 이름을 바꿨으면 대화 학습 데이터를 다시 만들고 다시 학습하세요.
-- 같은 문장이 반복되는 적은 자료로 단계를 많이 돌리면 모델이 자료를 그대로 외워 되풀이합니다. 평가 손실이 0에 가깝게 떨어지면 단계를 줄이세요.
+
+### 9-9. Q&A 학습 데이터와 API 키
+
+[학습] 탭의 **Q&A 학습 데이터 만들기**는 온라인 모델(Claude)이 자료 조각마다 질문·답변을 만듭니다. **자료 일부가 외부로 전송되고 요금이 듭니다.**
+
+| 항목 | 추천 | 설명 |
+|---|---|---|
+| 조각 수 | 처음 **50**, 확인 뒤 300~500 | 조각 하나는 약 800자입니다. 자료가 크면 전부 만들면 비용이 큽니다. |
+| 조각당 질문 | **2** | 3 이상이면 데이터는 늘지만 비용과 중복도 늘어납니다. |
+| 모델 | `claude-opus-5-5`(기본) | 질문·답변 품질이 대화 품질에 직접 영향을 줍니다. |
+| 추론 강도(effort) | `medium`(기본), 품질이 부족하면 `high` | |
+
+처음에는 작게 만들어 `qa.jsonl`의 질문·답변이 자료에 맞는지 10~20개 확인한 뒤 늘리세요.
+
+**API 키**
+- 키는 이 매뉴얼에도, 채팅에도, 셀에도 **직접 붙여 넣지 마세요.**
+- 웹 [관리] 탭 → 설정 → 온라인 모델 → **API 키**에 입력하고 저장합니다(저장 뒤 `********`로 보임).
+- 또는 코랩 왼쪽 🔑(보안 비밀)에 `ANTHROPIC_API_KEY`를 저장하고, **서버를 켜기 전에** 아래 셀을 실행합니다.
+```
+import os
+from google.colab import userdata
+os.environ["ANTHROPIC_API_KEY"] = userdata.get("ANTHROPIC_API_KEY")
+```
+확인: `!echo ${ANTHROPIC_API_KEY:+설정됨}`에서 `설정됨`이 나오면 됩니다.
+- 키를 **비워 두면** 온라인 질문과 Q&A 만들기만 안 됩니다. 검색·LoRA·소형 AI·대화는 키 없이 동작합니다.
+- **Gemini 등 다른 회사의 키는 쓸 수 없습니다.** Claude(Anthropic) 키만 지원합니다.
+
+### 9-10. 자료 정제 (중복 제거)
+
+LearnBox는 같은 **파일**만 걸러내고, 깨진 글자·너무 짧거나 긴 문장·중복 문장은 걸러내지 않습니다. 필요하면 **가져오기 전에** 정제한 파일을 만드세요.
+
+추천 기준:
+
+| 항목 | 값 |
+|---|---|
+| 최소 문장 길이 | 15자 (학습 조각은 50자 이상) |
+| 최대 문장 길이 | 300자 (넘는 줄은 표·목록·깨진 줄바꿈인 경우가 많음) |
+| 정상 문자 비율(한글·영문·숫자·공백) | 0.85 이상 |
+| 자모만 나열된 줄(`ㅋㅋㅋㅋ`, 키보드 오입력) | 제거 |
+| 중복 문장 | 제거 |
+| 주제 유사도(선택) | 의미 비교 기준 0.75 (단어 겹침 TF-IDF라면 0.1 안팎에서 조정) |
+
+정제 + 중복 제거 코드(드라이브의 jsonl 또는 txt를 읽어 `/content/final_clean.txt`를 만듭니다):
+```
+%%writefile /content/clean.py
+import json, re, hashlib
+src = "/content/drive/MyDrive/LearnBox/raw_crawled.jsonl"   # 파일 위치에 맞게 바꾸세요
+dst = "/content/final_clean.txt"
+rx_ws = re.compile(r"\s+")
+rx_jamo = re.compile(r"[ㄱ-ㅎㅏ-ㅣ]{2,}")
+rx_ok = re.compile(r"[가-힣a-zA-Z0-9\s]")
+def ok(s):
+    return 15 <= len(s) <= 300 and not rx_jamo.search(s) and len(rx_ok.findall(s)) / len(s) >= 0.85
+seen = set()
+kept = drop = total = 0
+with open(src, encoding="utf-8") as f, open(dst, "w", encoding="utf-8") as g:
+    for row in f:
+        try:
+            text = json.loads(row).get("text", "")
+        except Exception:
+            text = row
+        for ln in re.split(r"[\n.!?]+", text):
+            s = rx_ws.sub(" ", ln).strip()
+            total += 1
+            if not ok(s):
+                drop += 1
+                continue
+            h = hashlib.blake2b(s.encode("utf-8"), digest_size=8).digest()
+            if h in seen:
+                drop += 1
+                continue
+            seen.add(h)
+            g.write(s + "\n")
+            kept += 1
+print(f"전체 {total:,}문장 / 남김 {kept:,} / 제거 {drop:,}")
+```
+```
+!python /content/clean.py
+!head -n 10 /content/final_clean.txt
+```
+- 1GB가 넘는 파일은 메모리를 많이 씁니다. 고RAM 런타임에서 실행하세요.
+- 정확히 같은 문장만 중복으로 봅니다(공백 차이는 무시).
+- 결과 파일은 `split -l 100000 -d`로 나눠 [9-3](#9-3-파일-가져오기)처럼 가져옵니다.
+- 이미 LearnBox에 가져온 자료의 중복을 보려면 서버를 끈 뒤 `documents`의 `content_hash`가 같은 문서를 세어 봅니다(문서가 겹치면 [자료] 탭에서 관리자가 삭제). 문장 단위 중복은 정리한 파일을 새로 가져와야 반영됩니다.
+
+---
 
 ## 10. 백업
 
+**원칙**
+- 백업은 **서버와 모든 작업(학습·색인·가져오기)이 끝난 뒤에만** 합니다. 쓰는 중인 DB를 복사하면 깨진 백업이 만들어집니다.
+- 파일을 `cp`로 직접 복사하지 말고 아래 스크립트(SQLite 공식 백업 방식)를 씁니다.
+- 백업은 **검사를 통과한 것만** 남깁니다. 검사에 실패하면 기존 백업은 그대로 둡니다.
+- 백업은 항상 같은 폴더(`LearnBox/최신`)를 갱신합니다. 바뀐 모델·파일만 복사하므로 두 번째부터 빠릅니다.
+
+### 10-1. 백업 스크립트 만들기 (세션마다 한 번)
+
+```
+%%writefile /content/backup_drive.py
+import sqlite3, shutil, os, sys, datetime
+dst_root = "/content/drive/MyDrive/LearnBox/최신"
+os.makedirs(dst_root, exist_ok=True)
+
+src_db = "/content/data/learnbox.db"
+tmp_db = os.path.join(dst_root, "learnbox.db.tmp")
+if os.path.exists(tmp_db):
+    os.remove(tmp_db)
+s = sqlite3.connect(src_db); d = sqlite3.connect(tmp_db)
+s.backup(d); d.close(); s.close()
+
+check = sqlite3.connect(tmp_db).execute("PRAGMA integrity_check").fetchone()[0]
+if check != "ok":
+    os.remove(tmp_db)
+    print("백업 검사 실패, 기존 백업은 그대로 둡니다:", check)
+    sys.exit(1)
+os.replace(tmp_db, os.path.join(dst_root, "learnbox.db"))
+
+def sync_file(src, dst):
+    if not os.path.exists(src):
+        return
+    if (not os.path.exists(dst)) or os.path.getsize(src) != os.path.getsize(dst) \
+            or os.path.getmtime(src) > os.path.getmtime(dst):
+        shutil.copy2(src, dst)
+
+sync_file("/content/data/config.json", os.path.join(dst_root, "config.json"))
+for sub in ("models", "files"):
+    src_dir = os.path.join("/content/data", sub)
+    if not os.path.isdir(src_dir):
+        continue
+    for root, _, files in os.walk(src_dir):
+        rel = os.path.relpath(root, "/content/data")
+        os.makedirs(os.path.join(dst_root, rel), exist_ok=True)
+        for f in files:
+            sync_file(os.path.join(root, f), os.path.join(dst_root, rel, f))
+
+open(os.path.join(dst_root, "백업시각.txt"), "w", encoding="utf-8").write(datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
+print("드라이브 백업 갱신 완료")
+```
+
+### 10-2. 백업 실행
+
 작업이 끝날 때, 런타임을 바꾸기 전, 자기 전에 **항상** 실행합니다.
-
 ```
-!mkdir -p /content/drive/MyDrive/LearnBox/backup/models
-!cp /content/data/learnbox.db /content/data/config.json /content/drive/MyDrive/LearnBox/backup/
-!cp -r /content/data/models/* /content/drive/MyDrive/LearnBox/backup/models/ 2>/dev/null; echo "백업 끝"
+!pkill cloudflared
+!pkill -f "[l]earnbox --data"
+!sleep 5 && ps aux | grep "[l]earnbox" | head -3
 ```
-
-확인:
+아무 줄도 나오지 않으면(프로세스가 모두 꺼짐) 백업합니다:
 ```
-!ls -la /content/drive/MyDrive/LearnBox/backup /content/drive/MyDrive/LearnBox/backup/models
+!python /content/backup_drive.py
+!cat "/content/drive/MyDrive/LearnBox/최신/백업시각.txt"
 ```
+- `드라이브 백업 갱신 완료`가 나와야 합니다. `백업 검사 실패`가 나오면 DB가 이미 손상된 것이니 [12장](#12-문제-해결)을 보세요.
+- 백업에 들어가는 것: `learnbox.db`(자료·작업 기록·의미 검색 색인), `config.json`(설정과 PIN 해시), `models/`(학습한 모델), `files/`(가져온 원본 파일).
+- 학습이나 색인이 **끝난 뒤** 백업해야 결과가 모두 들어갑니다.
+- 드라이브 공간이 DB와 모델 크기만큼 남아 있어야 합니다.
+- 이전 상태를 따로 보관하고 싶으면 `최신` 폴더를 다른 이름(예: `최신_2026-11-30`)으로 복사해 두세요. 이 방식은 최신 한 세트만 유지하므로 잘못된 상태로 백업하면 이전 백업도 덮어써집니다.
 
-- `learnbox.db`: 자료, 작업 기록, 의미 검색 색인
-- `config.json`: 설정과 PIN(해시)
-- `models/`: 학습한 모델
+### 10-3. 복원
 
-> 학습이나 색인이 **끝난 뒤** 백업해야 결과가 모두 들어갑니다.
+[5장](#5-다음날-이어서-시작하기)의 "백업에서 복원"을 따릅니다. 복원 전에 백업 DB를 검사합니다.
+
+### 10-4. 외장하드에도 보관하기
+
+외장하드는 PC에 연결되어 있고 코랩은 PC의 디스크에 쓸 수 없습니다. 그래서 2단계로 나눕니다.
+
+1. **코랩 → 드라이브**: 위 10-2로 `LearnBox/최신`을 갱신합니다.
+2. **드라이브 → 외장하드(PC에서)**:
+   - **Google Drive 데스크톱 앱**을 쓰면 `LearnBox\최신`이 PC에 동기화됩니다. 동기화된 폴더를 외장하드로 복사해 덮어쓰세요.
+   - 앱이 없으면 드라이브 웹에서 `최신` 폴더를 내려받아 외장하드에 덮어씁니다.
+   - 덮어쓰기 전에 외장하드의 기존 `최신`을 다른 이름으로 한 번 남겨 두면 실수에 대비할 수 있습니다.
+
+**PC에서 LearnBox를 직접 쓰는 경우**
+외장하드(예: `E:`)로 바로 갱신 백업할 수 있습니다. LearnBox 폴더에 `backup.py`를 만들고 아래를 넣습니다(서버를 끈 뒤 실행).
+```python
+import sqlite3, shutil, os, sys, datetime
+dst_root = r"E:\LearnBox_backup\최신"      # 외장하드 경로(드라이브 문자에 맞게 수정)
+os.makedirs(dst_root, exist_ok=True)
+src_db = os.path.join("data", "learnbox.db")
+tmp_db = os.path.join(dst_root, "learnbox.db.tmp")
+if os.path.exists(tmp_db):
+    os.remove(tmp_db)
+s = sqlite3.connect(src_db); d = sqlite3.connect(tmp_db)
+s.backup(d); d.close(); s.close()
+if sqlite3.connect(tmp_db).execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+    os.remove(tmp_db); print("백업 검사 실패, 기존 백업은 그대로 둡니다"); sys.exit(1)
+os.replace(tmp_db, os.path.join(dst_root, "learnbox.db"))
+def sync_file(src, dst):
+    if os.path.exists(src) and ((not os.path.exists(dst)) or os.path.getsize(src) != os.path.getsize(dst)
+                                or os.path.getmtime(src) > os.path.getmtime(dst)):
+        shutil.copy2(src, dst)
+sync_file(os.path.join("data", "config.json"), os.path.join(dst_root, "config.json"))
+for sub in ("models", "files"):
+    sd = os.path.join("data", sub)
+    if os.path.isdir(sd):
+        for root, _, files in os.walk(sd):
+            rel = os.path.relpath(root, "data")
+            os.makedirs(os.path.join(dst_root, rel), exist_ok=True)
+            for f in files:
+                sync_file(os.path.join(root, f), os.path.join(dst_root, rel, f))
+open(os.path.join(dst_root, "백업시각.txt"), "w", encoding="utf-8").write(datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
+print("백업 갱신 완료")
+```
+```
+.venv\Scripts\python backup.py
+```
 
 ---
 
 ## 11. 종료와 요금 절약
 
 ### 11-1. 끄는 순서 (셀을 각각 따로 실행)
+
+세션을 끝내기 전에 **먼저 [10장](#10-백업)의 백업**(서버 끄기 → 백업 스크립트)을 합니다. 백업 없이 세션을 종료하면 `/content`의 자료와 모델이 사라집니다.
+
 
 ```
 !pkill cloudflared
@@ -558,6 +850,15 @@ TPU 세션 시간이 끝나 끊긴 학습을 다음날 T4에서, T4에서 끊긴
 | 평가 손실이 7 근처에서 안 내려감 | 학습률이 높거나 자료 부족 | `--lr 0.0005`, 크기 낮추기 |
 | 다음날 [작업] 탭에 이어서 재개가 없음 | `learnbox.db` 백업·복원 안 함 / 체크포인트가 `/content`에 있었음 | 10장 백업과 4-7 설정을 다음부터 지키기 |
 | 연결이 자주 끊김 | 자리 비움, 무료 시간 제한 | 중간 저장을 믿고 8-2로 이어서 재개 |
+| `database disk image is malformed` | DB 파일 손상 (쓰는 중에 서버가 꺼졌거나, 쓰는 중인 DB를 복사한 백업) | 서버·작업을 모두 끄고 `!python -c "import sqlite3; print(sqlite3.connect('/content/data/learnbox.db').execute('PRAGMA integrity_check').fetchone()[0])"`로 검사. `ok`가 아니면 `최신` 백업도 같은 방법으로 검사해 `ok`인 것을 복원(5장). 둘 다 깨졌으면 새 데이터 폴더(`init`)를 만들고 원본 자료를 다시 가져옴(9-3). 손상된 파일은 지우지 말고 이름을 바꿔 보관 |
+| `database is locked` | 다른 프로세스(서버, 중단된 명령)가 DB를 쓰는 중 | `!pkill -f "[l]earnbox"`, `!pkill cloudflared`, `!sleep 5` 후 다시. 그래도 같으면 **런타임 → 세션 다시 시작**(파일은 남음) |
+| `unable to open database file` | `/content/data/learnbox.db`가 없음 (런타임이 바뀌어 `/content`가 지워짐) | `!ls /content/data` 확인 → 5장으로 백업 복원 |
+| 웹 업로드에서 `올리지 못했습니다 (연결이 끊겼습니다)` | 파일이 한도(50MB)를 넘거나 큰 파일이 터널에서 끊김 | 40MB 이하 조각으로 나눠 올리거나, 드라이브에 올린 뒤 경로로 가져오기(9-3) |
+| `이미 가져온 파일입니다`인데 자료가 없음 | 문서를 지워도 파일 기록이 남음 | 9-3 마지막의 `fix_files.py` |
+| 의미 검색 색인 중 GPU를 안 씀 (`nvidia-smi` 메모리 0) | 색인 장치 설정이 기본 `cpu` | 9-4의 `set_emb.py`로 `device: auto` |
+| `Found an incompatible version of torchao` | 코랩에 미리 깔린 `torchao` 충돌 | 4-4의 `torchao` 해결 |
+| 노트북 `저장하지 못함 (Google Drive에 파일이 없어…)` | 노트북 파일이 삭제되었거나 읽기 전용 | **파일 → 사본 저장**으로 새 노트를 만들어 사용 (LearnBox 데이터와 무관) |
+| `unrecognized arguments: …` (명령에 한글·공백 경로) | 경로를 따옴표로 감싸지 않음 / 실제 파일 이름과 다름 | 경로를 큰따옴표로 감싸고 `!ls`로 이름 확인 |
 
 로그 한 번에 보기:
 ```
@@ -590,10 +891,16 @@ drive.mount('/content/drive')
 !pip install -q -r /content/claud/requirements.txt -r /content/claud/requirements-train.txt
 !cd /content/claud && python -m learnbox.setup_accel
 ```
+(설치 뒤 `torchao` 오류가 나면 4-4의 해결을 하고 세션을 다시 시작합니다.)
 ```
-!mkdir -p /content/data/models
-!cp /content/drive/MyDrive/LearnBox/backup/learnbox.db /content/drive/MyDrive/LearnBox/backup/config.json /content/data/
-!cp -r /content/drive/MyDrive/LearnBox/backup/models/* /content/data/models/ 2>/dev/null
+!python -c "import sqlite3; c=sqlite3.connect('/content/drive/MyDrive/LearnBox/최신/learnbox.db'); print(c.execute('PRAGMA integrity_check').fetchone()[0]); print('문서', c.execute('SELECT COUNT(*) FROM documents').fetchone()[0])"
+```
+(`ok`일 때만 다음 셀로 갑니다.)
+```
+!mkdir -p /content/data
+!cp "/content/drive/MyDrive/LearnBox/최신/learnbox.db" "/content/drive/MyDrive/LearnBox/최신/config.json" /content/data/
+!cp -r "/content/drive/MyDrive/LearnBox/최신/models" /content/data/ 2>/dev/null
+!cp -r "/content/drive/MyDrive/LearnBox/최신/files" /content/data/ 2>/dev/null
 !ls /content/data
 ```
 ```
@@ -611,15 +918,15 @@ drive.mount('/content/drive')
 !sleep 15 && grep -o "https://[a-z0-9.-]*trycloudflare.com" /content/tunnel.log | head -1
 ```
 
-**끝낼 때 (각각 실행)**
-```
-!mkdir -p /content/drive/MyDrive/LearnBox/backup/models
-!cp /content/data/learnbox.db /content/data/config.json /content/drive/MyDrive/LearnBox/backup/
-!cp -r /content/data/models/* /content/drive/MyDrive/LearnBox/backup/models/ 2>/dev/null; echo "백업 끝"
-```
+**끝낼 때 (각각 실행)** — 작업(학습·색인·가져오기)이 모두 끝난 뒤에만
 ```
 !pkill cloudflared
-```
-```
 !pkill -f "[l]earnbox --data"
+!sleep 5 && ps aux | grep "[l]earnbox" | head -3
 ```
+(아무 줄도 나오지 않으면 다음으로. `backup_drive.py`는 10-1의 셀로 만든 파일입니다. 새 세션이면 10-1 셀을 먼저 실행하세요.)
+```
+!python /content/backup_drive.py
+!cat "/content/drive/MyDrive/LearnBox/최신/백업시각.txt"
+```
+외장하드에 보관하려면 [10-4](#10-4-외장하드에도-보관하기)의 2단계(드라이브 → 외장하드)를 PC에서 합니다.
