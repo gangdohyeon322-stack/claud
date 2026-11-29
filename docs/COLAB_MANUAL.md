@@ -129,7 +129,9 @@ drive.mount('/content/drive')
 !pip install -q -r /content/claud/requirements.txt -r /content/claud/requirements-train.txt
 ```
 - 지운 뒤에는 **런타임 → 세션 다시 시작**을 누르고, 4-4 설치 셀을 다시 실행하세요.
-- 또는 최신 `torchao`로 맞출 수도 있습니다: `!pip install -U torchao` (다시 충돌하면 위의 `uninstall` 방법을 쓰세요).
+- `torchao`는 **지우는 방법만** 쓰세요. `pip install -U torchao`로 최신 버전을 깔면 다른 라이브러리와 또 충돌할 수 있습니다.
+- 설치를 바꾼 뒤에는 **런타임 → 세션 다시 시작**을 해야 새 버전이 적용됩니다. 다시 시작하지 않은 상태에서 학습하면 같은 오류가 날 수 있습니다.
+- LoRA가 갑자기 막히면 `torch`, `torch_tpu`, `torchao`를 따로 다시 깔지 말고, 세션을 다시 시작한 뒤 4-4 설치 셀 한 번만 실행하세요.
 - 설치 뒤 확인: `!cd /content/claud && python -c "import torch, transformers, peft; print('OK', transformers.__version__, peft.__version__)"`
 
 TPU 패키지 확인과 설치 (모든 런타임에서 실행해도 됨):
