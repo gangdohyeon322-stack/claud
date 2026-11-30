@@ -5,8 +5,41 @@
 
 ---
 
+## 빠른 시작
+
+**드라이브에 백업(`LearnBox/최신`)이 이미 있을 때**
+1. 런타임을 고르고(3장) 드라이브를 연결합니다:
+```
+from google.colab import drive
+drive.mount('/content/drive')
+```
+2. [14장](#14-자주-쓰는-셀-모음)의 **새 세션 준비** 셀을 위에서부터 차례로 실행합니다(프로그램 받기·설치 → 백업 검사·복원 → 서버 켜기 → 외부 주소).
+3. 마지막 셀에 나온 `https://…trycloudflare.com` 주소를 브라우저에서 열고 PIN으로 로그인합니다.
+
+끝낼 때는 14장의 **끝낼 때** 셀(서버 끄기 → 백업)을 실행합니다. 백업이 없는 처음이라면 2장 → 4장 순서로 하세요.
+
+## 무엇을 하려면 어디를 보나
+
+| 하려는 일 | 볼 곳 |
+|---|---|
+| 처음 설치 | [2장](#2-드라이브-준비-pc에서-한-번만) → [4장](#4-처음-시작하기) |
+| 다음날 이어서 켜기 | [5장](#5-다음날-이어서-시작하기) 또는 [14장](#14-자주-쓰는-셀-모음) |
+| GPU·TPU·CPU 고르기 | [3장](#3-런타임-고르기-gpu--tpu--cpu) |
+| 소형 AI·LoRA 학습 | [7장](#7-학습하기) |
+| 학습 일시정지·다음날 이어서 | [8장](#8-일시정지--중간-저장--이어서-재개) |
+| 큰 파일(jsonl 등) 가져오기 | [9-3](#9-3-파일-가져오기) |
+| 의미 검색 색인 | [9-4](#9-4-의미-검색-색인-뜻이-비슷한-글-찾기) |
+| 챗봇과 대화 | [9-8](#9-8-챗봇과-대화하기-lora) |
+| Q&A 데이터·API 키 | [9-9](#9-9-qa-학습-데이터와-api-키) |
+| 중복 문장 제거·정제 | [9-10](#9-10-자료-정제-중복-제거) |
+| 드라이브·외장하드 백업 | [10장](#10-백업) |
+| 오류가 났을 때 | [12장](#12-문제-해결) |
+
+---
+
 ## 목차
 
+0. [빠른 시작](#빠른-시작) · [무엇을 하려면 어디를 보나](#무엇을-하려면-어디를-보나)
 1. [먼저 알아둘 것](#1-먼저-알아둘-것)
 2. [드라이브 준비 (PC에서, 한 번만)](#2-드라이브-준비-pc에서-한-번만)
 3. [런타임 고르기 (GPU / TPU / CPU)](#3-런타임-고르기-gpu--tpu--cpu)
@@ -110,11 +143,13 @@ drive.mount('/content/drive')
 ### 4-3. 프로그램 받기
 
 ```
-!git clone -b claude/vibe-scraping-ai-engine-din8fn https://github.com/gangdohyeon322-stack/claud.git /content/claud
+BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌면 이 줄만 고칩니다
+!git clone -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud
 !ls /content/claud
 ```
 **확인:** `learnbox`, `web`, `requirements.txt`가 보이면 성공.
 `already exists` 오류는 이미 받아 둔 것이므로 무시해도 됩니다.
+- 프로그램 브랜치가 바뀌면 첫 줄의 `BRANCH = "…"`만 고치면 됩니다(코랩은 `!` 명령 안의 `{BRANCH}`를 변수 값으로 바꿔 줍니다). 14장의 셀도 같습니다.
 
 ### 4-4. 패키지 설치 (몇 분 걸림)
 
@@ -184,12 +219,14 @@ TPU 확인 (TPU 런타임일 때만, 서버를 켜기 전에):
 ```
 - 사용자 PIN 4자 이상, 관리자 PIN 6자 이상, 서로 달라야 합니다.
 
-### 4-7. 체크포인트를 드라이브에 저장하도록 설정 (권장)
+### 4-7. 체크포인트를 드라이브에 저장하도록 설정 (필수)
 
 ```
 !cd /content/claud && python -c "from learnbox.config import Config; c=Config('/content/data'); c.update({'training_checkpoint': {'dir': '/content/drive/MyDrive/LearnBox/ckpt'}}); print('저장 위치 변경 완료')"
 ```
 학습이 끊겨도 드라이브에 중간 저장분이 남습니다.
+- **이 설정을 하지 않으면** 체크포인트가 `/content/data/checkpoints`에 저장됩니다. 이 폴더는 세션이 끝나면 지워지고 [10장 백업](#10-백업)에도 들어가지 않습니다(백업 스크립트가 경고를 띄웁니다). 그러면 다음날 **이어서 재개**를 할 수 없습니다.
+- 설정은 `config.json`에 저장되므로 백업·복원하면 다음 세션에도 유지됩니다. 확인: `!grep -A 4 '"training_checkpoint"' /content/data/config.json`에서 `"dir": "/content/drive/MyDrive/LearnBox/ckpt"`가 보이면 됩니다.
 
 ### 4-8. 서버 켜기
 
@@ -199,7 +236,7 @@ TPU 확인 (TPU 런타임일 때만, 서버를 켜기 전에):
 > `setsid … < /dev/null`이 꼭 있어야 셀이 끝나도 서버가 꺼지지 않습니다.
 
 **정밀도와 장치 (환경변수, 선택)**
-- 이제 fp16이 기본이라 예전처럼 `LEARNBOX_AMP=fp16`을 붙이지 않아도 T4에서 LoRA가 fp16으로 학습됩니다(붙여도 같은 동작).
+- 정밀도 기본값은 **`auto`**이고, 장치에 맞춰 고릅니다: **T4**(bf16 미지원) → fp16 혼합 정밀도, **TPU** → bf16, **bf16을 지원하는 GPU**(L4·A100 등) → bf16, CPU → 예전과 같음. 그래서 T4에서도 `LEARNBOX_AMP=fp16`을 붙일 필요가 없습니다(붙이면 GPU에서 fp16으로 고정).
 - 예전 방식으로 되돌리려면 `LEARNBOX_AMP=off`, 장치를 정해 두려면 `LEARNBOX_DEVICE=tpu`(또는 `cuda`, `cpu`)를 씁니다.
 - 웹에서 시작하는 학습은 **서버가** 정밀도와 장치를 정하므로, 환경변수는 다른 셀이 아니라 **서버 명령 앞에** 붙여야 합니다:
 ```
@@ -242,6 +279,23 @@ TPU 확인 (TPU 런타임일 때만, 서버를 켜기 전에):
 ```
 **확인:** `https://…trycloudflare.com` 주소가 나오면 성공. 이 주소를 브라우저에서 엽니다.
 
+**휴대폰으로 열기: QR 코드 (선택)**
+```
+!pip install -q "qrcode[pil]"
+```
+```
+import re, qrcode
+from IPython.display import Image, display
+m = re.search(r"https://[a-z0-9.-]*trycloudflare\.com", open("/content/tunnel.log", encoding="utf-8", errors="ignore").read())
+if m:
+    qrcode.make(m.group(0)).save("/content/url_qr.png")
+    print(m.group(0))
+    display(Image("/content/url_qr.png"))
+else:
+    print("주소가 아직 없습니다. 15초 뒤 다시 실행하세요.")
+```
+- 휴대폰 카메라로 찍으면 바로 열립니다. QR 화면을 캡처해 남에게 보내지 마세요(주소를 아는 사람은 누구나 로그인 화면을 열 수 있음).
+
 ---
 
 ## 5. 다음날 이어서 시작하기
@@ -270,12 +324,15 @@ TPU 확인 (TPU 런타임일 때만, 서버를 켜기 전에):
 !cp "/content/drive/MyDrive/LearnBox/최신/learnbox.db" "/content/drive/MyDrive/LearnBox/최신/config.json" /content/data/
 !cp -r "/content/drive/MyDrive/LearnBox/최신/models" /content/data/ 2>/dev/null
 !cp -r "/content/drive/MyDrive/LearnBox/최신/files" /content/data/ 2>/dev/null
+!mkdir -p /content/data/datasets && cp "/content/drive/MyDrive/LearnBox/최신/datasets/"*.jsonl /content/data/datasets/ 2>/dev/null
 !ls /content/data
 ```
-**확인:** `config.json`, `learnbox.db`와 `models` 폴더가 보이면 성공. 복원한 DB도 한 번 더 검사하세요:
+**확인:** `config.json`, `learnbox.db`와 `models` 폴더가 보이면 성공(`datasets`에는 Q&A·대화 학습 데이터가 들어 있습니다. 만든 적이 없으면 비어 있습니다). 복원한 DB도 한 번 더 검사하세요:
 ```
 !python -c "import sqlite3; c=sqlite3.connect('/content/data/learnbox.db'); print(c.execute('PRAGMA integrity_check').fetchone()[0])"
 ```
+
+> 최신 백업이 잘못된 상태라면 위 경로의 `최신`을 `이전_날짜`(예: `이전_2026-11-29`, 10-1 참고)로 바꿔 같은 방법으로 복원합니다.
 
 > 예전에 `LearnBox/backup` 폴더에 백업했다면 위 경로의 `최신`을 `backup`으로 바꿔 같은 방법으로 복원합니다. 이 경우에도 먼저 검사하세요. 예전 백업에서 모델 폴더(`tiny-…`)가 `backup/` 바로 아래에 있다면 `!cp -r /content/drive/MyDrive/LearnBox/backup/tiny-* /content/data/models/`로 옮깁니다.
 
@@ -309,8 +366,8 @@ TPU 확인 (TPU 런타임일 때만, 서버를 켜기 전에):
 | 나노 | 128·2·4 | 약 67만 | 시험용, 휴대폰용 |
 | 미니 | 256·4·4 | 약 400만 | 자료 수백만 글자 이하에서 안전한 시작 |
 | 스몰 | 384·6·6 | 약 1,200만 | 자료를 정리한 뒤 |
-| 베이스 | 512·8·8 | 약 2,600만 | 자료가 많을 때, 학습률 5e-4~1e-3 |
-| 라지 | 768·12·12 | 약 9,000만 | 자료가 아주 많을 때만, T4에서 배치 8 이하 |
+| 베이스 | 512·8·8 | 약 2,800만 | 자료가 많을 때, 학습률 5e-4~1e-3 |
+| 라지 | 768·12·12 | 약 9,200만 | 자료가 아주 많을 때만, T4에서 배치 8 이하 |
 
 - 자료가 정리되지 않았으면(영어 조각, 표, 수식 섞임) 크기를 키워도 좋아지지 않습니다. **자료 정리가 먼저**입니다.
 - 평가 손실(전 → 후)이 **내려가는지**로 판단합니다. 학습 손실만 내려가고 평가 손실이 오르면 외우는 중이니 멈춥니다.
@@ -367,7 +424,7 @@ CPU에서 학습할 때는 작게:
 ```
 - GPU 사용률이 높고 메모리가 올라가 있으면 정상입니다. 메모리를 다 쓰지 않아도(예: 16GB 중 5GB) 사용률이 100%면 GPU를 꽉 쓰고 있는 것입니다.
 - TPU 런타임에는 `nvidia-smi`가 없습니다. 로그(`tail`)나 [작업] 탭으로 확인하고, `tpu-info`가 있으면 `!tpu-info`로 TPU 사용량을 봅니다.
-- 셀 명령으로 시작한 학습에는 **일시정지 버튼이 없습니다.** 대신 5분마다 드라이브에 중간 저장됩니다. 일시정지가 필요하면 웹 화면(7-2)으로 시작하세요.
+- 셀 명령으로 시작한 학습에는 **일시정지 버튼이 없습니다.** 대신 중간 저장됩니다(위 예시들은 `--checkpoint-minutes 5`라 5분마다, 이 옵션을 빼거나 웹 화면에서 시작한 학습은 기본 **10분**마다). 4-7 설정을 했으면 드라이브에 저장됩니다. 일시정지가 필요하면 웹 화면(7-2)으로 시작하세요.
 
 ### 7-4. 학습 결과 보관
 
@@ -389,7 +446,7 @@ CPU에서 학습할 때는 작게:
 
 ### 8-2. 다음날 이어서 재개
 
-1. 오늘: 일시정지(또는 그냥 두기, 5분마다 자동 저장) → **[10. 백업](#10-백업)** (작업 기록이 든 `learnbox.db` 필수)
+1. 오늘: 일시정지(또는 그냥 두기, 기본 10분마다 자동 저장, 셀 명령에 `--checkpoint-minutes 5`를 주면 5분마다) → **[10. 백업](#10-백업)** (작업 기록이 든 `learnbox.db` 필수)
 2. 내일: [5장](#5-다음날-이어서-시작하기) 순서로 준비 → 서버·주소 열기
 3. 관리자 로그인 → [작업] 탭 → 해당 학습 카드의 **이어서 재개 (N/M단계부터)**
 
@@ -444,11 +501,12 @@ TPU 세션 시간이 끝나 끊긴 학습을 다음날 T4에서, T4에서 끊긴
 
 **한도 (기본값)**
 - 파일 하나 최대 **50MB**
-- 파일 하나당 최대 **5,000개 문서** (jsonl은 한 줄이 문서 하나입니다. 넘는 부분은 말없이 잘립니다.)
+- 파일 하나당 최대 **5,000개 문서** (jsonl은 한 줄이 문서 하나입니다. 넘는 부분은 가져오지 않고 `문서가 너무 많아 처음 5000개만 가져왔습니다.` 안내가 나옵니다.)
+- 너무 짧은 글은 저장하지 않습니다: 파일에서 가져온 문서는 **20자 미만**, 웹 수집(9-1, 9-2) 페이지는 본문 **200자 미만**이면 버립니다.
 
 **웹으로 올릴 때**
 - 웹 업로드는 코랩 외부 주소(터널)를 거치므로 큰 파일은 `올리지 못했습니다 (연결이 끊겼습니다)`로 실패합니다. 한도 설정을 올려도 해결되지 않습니다.
-- 그래서 **40MB 이하로 나눈 조각**을 올리세요. 조각 하나가 4,000문서를 넘지 않게 나누면 한도 설정을 바꿀 필요가 없습니다.
+- 그래서 **10MB 안팎으로 나눈 조각**을 올리세요. 큰 조각은 처리에 100초가 넘게 걸려 `HTTP 524`로 실패할 수 있습니다(터널이 100초가 넘는 요청을 끊음, 가져오기 자체는 서버에서 계속될 수 있으니 [자료] 탭에서 문서 수를 먼저 확인). 조각 하나가 4,000문서를 넘지 않게 나누면 한도 설정을 바꿀 필요가 없습니다. 아주 큰 파일은 아래의 **경로로 가져오기**가 가장 확실합니다.
 - 같은 조각을 두 번 올려도 괜찮습니다(아래).
 
 **같은 파일을 올리면**
@@ -596,6 +654,8 @@ print(c['embeddings'])
 | 모델 | `claude-opus-5-5`(기본) | 질문·답변 품질이 대화 품질에 직접 영향을 줍니다. |
 | 추론 강도(effort) | `medium`(기본), 품질이 부족하면 `high` | |
 
+- **비용 감각:** 조각 하나마다 온라인 모델을 **한 번** 부릅니다. 조각 50개면 약 50번 호출, 조각당 질문 2개면 Q&A 약 100쌍이 만들어집니다(조각 300개면 약 300번 호출, 약 600쌍).
+
 처음에는 작게 만들어 `qa.jsonl`의 질문·답변이 자료에 맞는지 10~20개 확인한 뒤 늘리세요.
 
 **API 키**
@@ -615,16 +675,18 @@ os.environ["ANTHROPIC_API_KEY"] = userdata.get("ANTHROPIC_API_KEY")
 
 LearnBox는 같은 **파일**만 걸러내고, 깨진 글자·너무 짧거나 긴 문장·중복 문장은 걸러내지 않습니다. 필요하면 **가져오기 전에** 정제한 파일을 만드세요.
 
-추천 기준:
+정제 스크립트용 **추천값**(아래 코드가 쓰는 값):
 
 | 항목 | 값 |
 |---|---|
-| 최소 문장 길이 | 15자 (학습 조각은 50자 이상) |
+| 최소 문장 길이 | 15자 |
 | 최대 문장 길이 | 300자 (넘는 줄은 표·목록·깨진 줄바꿈인 경우가 많음) |
 | 정상 문자 비율(한글·영문·숫자·공백) | 0.85 이상 |
 | 자모만 나열된 줄(`ㅋㅋㅋㅋ`, 키보드 오입력) | 제거 |
 | 중복 문장 | 제거 |
 | 주제 유사도(선택) | 의미 비교 기준 0.75 (단어 겹침 TF-IDF라면 0.1 안팎에서 조정) |
+
+LearnBox **자체 기준**은 이와 별개입니다: 파일 문서 20자 미만은 저장 안 함, 웹 수집 페이지는 본문 200자 미만이면 버림, 소형 AI 학습 자료를 만들 때 50자 미만 조각은 뺌. 15자 문장도 가져올 수는 있지만, 짧은 줄만 모인 문서는 20자 기준에 걸릴 수 있습니다.
 
 정제 + 중복 제거 코드(드라이브의 jsonl 또는 txt를 읽어 `/content/final_clean.txt`를 만듭니다):
 ```
@@ -666,6 +728,7 @@ print(f"전체 {total:,}문장 / 남김 {kept:,} / 제거 {drop:,}")
 ```
 - 1GB가 넘는 파일은 메모리를 많이 씁니다. 고RAM 런타임에서 실행하세요.
 - 정확히 같은 문장만 중복으로 봅니다(공백 차이는 무시).
+- 문장은 `[\n.!?]+`로 나누므로 `3.14`, `U.S.` 같은 소수점·약어에서도 잘립니다. 줄이려면 코드의 `re.split(r"[\n.!?]+", text)`를 한국어 문장 끝(`다.`, `요.`, `음.`, `임.`)과 줄바꿈에서만 나누는 `re.split(r"(?<=[다요음임])[.!?]\s*|\n+", text)`로 바꿉니다(대신 영어 문장은 덜 나뉩니다).
 - 결과 파일은 `split -l 100000 -d`로 나눠 [9-3](#9-3-파일-가져오기)처럼 가져옵니다.
 - 이미 LearnBox에 가져온 자료의 중복을 보려면 서버를 끈 뒤 `documents`의 `content_hash`가 같은 문서를 세어 봅니다(문서가 겹치면 [자료] 탭에서 관리자가 삭제). 문장 단위 중복은 정리한 파일을 새로 가져와야 반영됩니다.
 
@@ -678,16 +741,31 @@ print(f"전체 {total:,}문장 / 남김 {kept:,} / 제거 {drop:,}")
 - 파일을 `cp`로 직접 복사하지 말고 아래 스크립트(SQLite 공식 백업 방식)를 씁니다.
 - 백업은 **검사를 통과한 것만** 남깁니다. 검사에 실패하면 기존 백업은 그대로 둡니다.
 - 백업은 항상 같은 폴더(`LearnBox/최신`)를 갱신합니다. 바뀐 모델·파일만 복사하므로 두 번째부터 빠릅니다.
+- 하루에 한 번, 갱신하기 전의 `최신`을 `이전_날짜` 폴더로 복사해 둡니다(최근 3개만 남김). 잘못된 상태로 백업해도 전날 상태로 돌아갈 수 있습니다.
 
 ### 10-1. 백업 스크립트 만들기 (세션마다 한 번)
 
 ```
 %%writefile /content/backup_drive.py
-import sqlite3, shutil, os, sys, datetime
-dst_root = "/content/drive/MyDrive/LearnBox/최신"
+import sqlite3, shutil, os, sys, json, datetime
+data = "/content/data"
+base = "/content/drive/MyDrive/LearnBox"
+dst_root = os.path.join(base, "최신")
+KEEP_PREV = 3   # 날짜별 이전 세트를 몇 개 남길지 (0이면 만들지 않음)
+
+# 1) 하루 한 번, 갱신 전의 최신을 이전_날짜로 남김
+prev = os.path.join(base, "이전_" + datetime.date.today().isoformat())
+if KEEP_PREV > 0 and os.path.isdir(dst_root) and not os.path.exists(prev):
+    shutil.copytree(dst_root, prev, ignore=shutil.ignore_patterns("*.tmp"))
+    print("이전 세트 보관:", prev)
+olds = sorted(d for d in os.listdir(base) if d.startswith("이전_"))
+for d in olds[:max(0, len(olds) - KEEP_PREV)]:
+    shutil.rmtree(os.path.join(base, d))
+    print("오래된 이전 세트 삭제:", d)
 os.makedirs(dst_root, exist_ok=True)
 
-src_db = "/content/data/learnbox.db"
+# 2) DB: SQLite 백업 → 검사 → 통과한 것만 교체
+src_db = os.path.join(data, "learnbox.db")
 tmp_db = os.path.join(dst_root, "learnbox.db.tmp")
 if os.path.exists(tmp_db):
     os.remove(tmp_db)
@@ -701,6 +779,7 @@ if check != "ok":
     sys.exit(1)
 os.replace(tmp_db, os.path.join(dst_root, "learnbox.db"))
 
+# 3) 설정·모델·원본 파일·학습 데이터(datasets): 바뀐 것만 복사
 def sync_file(src, dst):
     if not os.path.exists(src):
         return
@@ -708,16 +787,31 @@ def sync_file(src, dst):
             or os.path.getmtime(src) > os.path.getmtime(dst):
         shutil.copy2(src, dst)
 
-sync_file("/content/data/config.json", os.path.join(dst_root, "config.json"))
+sync_file(os.path.join(data, "config.json"), os.path.join(dst_root, "config.json"))
 for sub in ("models", "files"):
-    src_dir = os.path.join("/content/data", sub)
+    src_dir = os.path.join(data, sub)
     if not os.path.isdir(src_dir):
         continue
     for root, _, files in os.walk(src_dir):
-        rel = os.path.relpath(root, "/content/data")
+        rel = os.path.relpath(root, data)
         os.makedirs(os.path.join(dst_root, rel), exist_ok=True)
         for f in files:
             sync_file(os.path.join(root, f), os.path.join(dst_root, rel, f))
+ds = os.path.join(data, "datasets")
+if os.path.isdir(ds):
+    os.makedirs(os.path.join(dst_root, "datasets"), exist_ok=True)
+    for f in os.listdir(ds):
+        if f.endswith(".jsonl"):
+            sync_file(os.path.join(ds, f), os.path.join(dst_root, "datasets", f))
+
+# 4) 체크포인트 위치 확인 (체크포인트는 백업하지 않음)
+try:
+    ck = json.load(open(os.path.join(data, "config.json"), encoding="utf-8")).get("training_checkpoint", {}).get("dir", "")
+except Exception:
+    ck = ""
+if not os.path.abspath(ck or os.path.join(data, "checkpoints")).startswith("/content/drive/"):
+    print("경고: 체크포인트가 드라이브가 아닌 곳(" + (ck or "/content/data/checkpoints") + ")에 저장됩니다.")
+    print("      세션이 끝나면 사라지고 이 백업에도 들어가지 않습니다. 4-7 설정을 하세요.")
 
 open(os.path.join(dst_root, "백업시각.txt"), "w", encoding="utf-8").write(datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
 print("드라이브 백업 갱신 완료")
@@ -737,10 +831,11 @@ print("드라이브 백업 갱신 완료")
 !cat "/content/drive/MyDrive/LearnBox/최신/백업시각.txt"
 ```
 - `드라이브 백업 갱신 완료`가 나와야 합니다. `백업 검사 실패`가 나오면 DB가 이미 손상된 것이니 [12장](#12-문제-해결)을 보세요.
-- 백업에 들어가는 것: `learnbox.db`(자료·작업 기록·의미 검색 색인), `config.json`(설정과 PIN 해시), `models/`(학습한 모델), `files/`(가져온 원본 파일).
+- 백업에 들어가는 것: `learnbox.db`(자료·작업 기록·의미 검색 색인), `config.json`(설정과 PIN 해시), `models/`(학습한 모델), `files/`(가져온 원본 파일), `datasets/`(Q&A·대화 학습 데이터 `qa.jsonl`, `chat.jsonl`).
+- 체크포인트는 백업에 들어가지 않습니다. 4-7 설정으로 드라이브(`LearnBox/ckpt`)에 바로 저장되게 해 두세요. 설정이 안 되어 있으면 백업 때 `경고:`가 나옵니다.
 - 학습이나 색인이 **끝난 뒤** 백업해야 결과가 모두 들어갑니다.
 - 드라이브 공간이 DB와 모델 크기만큼 남아 있어야 합니다.
-- 이전 상태를 따로 보관하고 싶으면 `최신` 폴더를 다른 이름(예: `최신_2026-11-30`)으로 복사해 두세요. 이 방식은 최신 한 세트만 유지하므로 잘못된 상태로 백업하면 이전 백업도 덮어써집니다.
+- 날짜별 이전 세트(`이전_2026-11-30` 등)는 모델까지 복사하므로 드라이브 공간을 그만큼 더 씁니다. 공간이 부족하면 스크립트의 `KEEP_PREV`를 1로 줄이거나 0으로 끕니다. 그날 처음 백업할 때만 만들어지므로, 같은 날 잘못된 상태로 두 번 백업하면 그날 아침 상태(`이전_오늘날짜`)로만 돌아갈 수 있습니다.
 
 ### 10-3. 복원
 
@@ -760,7 +855,16 @@ print("드라이브 백업 갱신 완료")
 외장하드(예: `E:`)로 바로 갱신 백업할 수 있습니다. LearnBox 폴더에 `backup.py`를 만들고 아래를 넣습니다(서버를 끈 뒤 실행).
 ```python
 import sqlite3, shutil, os, sys, datetime
-dst_root = r"E:\LearnBox_backup\최신"      # 외장하드 경로(드라이브 문자에 맞게 수정)
+base = r"E:\LearnBox_backup"                # 외장하드 경로(드라이브 문자에 맞게 수정)
+dst_root = os.path.join(base, "최신")
+KEEP_PREV = 3                                # 날짜별 이전 세트 개수 (0이면 만들지 않음)
+os.makedirs(base, exist_ok=True)
+prev = os.path.join(base, "이전_" + datetime.date.today().isoformat())
+if KEEP_PREV > 0 and os.path.isdir(dst_root) and not os.path.exists(prev):
+    shutil.copytree(dst_root, prev, ignore=shutil.ignore_patterns("*.tmp"))
+olds = sorted(d for d in os.listdir(base) if d.startswith("이전_"))
+for d in olds[:max(0, len(olds) - KEEP_PREV)]:
+    shutil.rmtree(os.path.join(base, d))
 os.makedirs(dst_root, exist_ok=True)
 src_db = os.path.join("data", "learnbox.db")
 tmp_db = os.path.join(dst_root, "learnbox.db.tmp")
@@ -784,12 +888,19 @@ for sub in ("models", "files"):
             os.makedirs(os.path.join(dst_root, rel), exist_ok=True)
             for f in files:
                 sync_file(os.path.join(root, f), os.path.join(dst_root, rel, f))
+ds = os.path.join("data", "datasets")
+if os.path.isdir(ds):
+    os.makedirs(os.path.join(dst_root, "datasets"), exist_ok=True)
+    for f in os.listdir(ds):
+        if f.endswith(".jsonl"):
+            sync_file(os.path.join(ds, f), os.path.join(dst_root, "datasets", f))
 open(os.path.join(dst_root, "백업시각.txt"), "w", encoding="utf-8").write(datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
 print("백업 갱신 완료")
 ```
 ```
 .venv\Scripts\python backup.py
 ```
+- 코랩 스크립트와 같이 `datasets/`를 넣고, 하루 한 번 `이전_날짜` 세트를 남깁니다. 체크포인트(`data\checkpoints`)는 넣지 않습니다(학습이 끝나면 필요 없음).
 
 ---
 
@@ -821,6 +932,19 @@ print("백업 갱신 완료")
 
 ## 12. 문제 해결
 
+먼저 로그를 한 번에 봅니다:
+```
+!echo "--- 프로세스 ---"; ps aux | grep -E "[l]earnbox|[c]loudflared" | head -5
+!echo "--- 서버 로그 ---"; tail -n 20 /content/server.log
+!echo "--- 터널 로그 ---"; tail -n 5 /content/tunnel.log
+```
+
+로그 파일이 너무 커졌을 때(세션을 오래 켜 두면 커짐, 50MB가 넘는 로그를 마지막 2,000줄만 남기고 줄임):
+```
+!for f in /content/*.log; do [ -f "$f" ] && [ $(stat -c%s "$f") -gt 52428800 ] && tail -n 2000 "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done; ls -lh /content/*.log
+```
+- 로그는 서버·학습을 다시 켤 때 `>`로 새로 쓰므로 보통은 필요 없습니다.
+
 | 증상 | 원인 | 해결 |
 |---|---|---|
 | `No such file or directory: /content/claud` | 프로그램을 안 받음 (새 세션) | 4-3 실행 |
@@ -844,7 +968,7 @@ print("백업 갱신 완료")
 | TPU 학습이 첫 단계에서 몇 분째 그대로 | 처음 한 번 컴파일 중 (`TPU 컴파일 중(처음 한 번, 몇 분 걸릴 수 있음)`) | 기다리기. 그 뒤로는 빠름 |
 | `다른 프로세스가 TPU를 쓰고 있습니다` | 노트북 셀이나 다른 학습 명령이 TPU를 먼저 잡음 (TPU는 한 프로세스만 씀) | 셀 명령 학습 끄기(`!ps aux \| grep "[t]rain"`로 확인), 노트북에서 `import torch`를 했다면 **런타임 → 세션 다시 시작**(파일은 남음). 그다음 서버를 다시 켜고(4-8) 웹 화면에서 학습 |
 | `torch …와 torch_xla …의 버전이 맞지 않습니다` / `torch_tpu …는 torch 2.11 이상이 필요한데…` | torch를 따로 다시 설치했거나 `torch_xla`를 직접 설치해 짝이 깨짐 | torch·torch_xla를 따로 설치하지 않기. 새 세션에서 4장 순서대로(코랩 기본 `torch_tpu` 사용), 필요하면 `setup_accel` |
-| `fp16 학습에서 손실이 20단계 연속 nan/inf입니다` | T4의 fp16(기본)에서 수치가 넘침 | 서버를 `LEARNBOX_AMP=off`로 다시 켜고(4-8) [작업] 탭에서 **이어서 재개**, 또는 학습률 낮추기. 셀 명령이면 `resume-job 작업번호 --amp off`(웹 폼에서 정밀도를 fp16으로 직접 골랐던 작업은 이 방법만 됨) |
+| `fp16 학습에서 손실이 20단계 연속 nan/inf입니다` | T4의 fp16(정밀도 `auto`가 고른 값)에서 수치가 넘침 | 서버를 `LEARNBOX_AMP=off`로 다시 켜고(4-8) [작업] 탭에서 **이어서 재개**, 또는 학습률 낮추기. 셀 명령이면 `resume-job 작업번호 --amp off`(웹 폼에서 정밀도를 fp16으로 직접 골랐던 작업은 이 방법만 됨) |
 | `ONNX 결과가 PyTorch와 다릅니다 (최대 오차 1.39e-03)` | 큰 모델의 계산 오차가 검사 기준(0.001)을 조금 넘음 | 모델은 정상, 그대로 사용 가능 (온보드 결과가 PC와 약간 다를 수 있음) |
 | 생성 문장이 뒤섞이고 엉뚱함 | 평가 손실이 높음 / 자료에 영어·표·수식 섞임 | 자료 정리, 주제 집중, 미니·스몰부터 |
 | 평가 손실이 7 근처에서 안 내려감 | 학습률이 높거나 자료 부족 | `--lr 0.0005`, 크기 낮추기 |
@@ -853,25 +977,22 @@ print("백업 갱신 완료")
 | `database disk image is malformed` | DB 파일 손상 (쓰는 중에 서버가 꺼졌거나, 쓰는 중인 DB를 복사한 백업) | 서버·작업을 모두 끄고 `!python -c "import sqlite3; print(sqlite3.connect('/content/data/learnbox.db').execute('PRAGMA integrity_check').fetchone()[0])"`로 검사. `ok`가 아니면 `최신` 백업도 같은 방법으로 검사해 `ok`인 것을 복원(5장). 둘 다 깨졌으면 새 데이터 폴더(`init`)를 만들고 원본 자료를 다시 가져옴(9-3). 손상된 파일은 지우지 말고 이름을 바꿔 보관 |
 | `database is locked` | 다른 프로세스(서버, 중단된 명령)가 DB를 쓰는 중 | `!pkill -f "[l]earnbox"`, `!pkill cloudflared`, `!sleep 5` 후 다시. 그래도 같으면 **런타임 → 세션 다시 시작**(파일은 남음) |
 | `unable to open database file` | `/content/data/learnbox.db`가 없음 (런타임이 바뀌어 `/content`가 지워짐) | `!ls /content/data` 확인 → 5장으로 백업 복원 |
-| 웹 업로드에서 `올리지 못했습니다 (연결이 끊겼습니다)` | 파일이 한도(50MB)를 넘거나 큰 파일이 터널에서 끊김 | 40MB 이하 조각으로 나눠 올리거나, 드라이브에 올린 뒤 경로로 가져오기(9-3) |
+| 웹 업로드에서 `올리지 못했습니다 (연결이 끊겼습니다)` | 파일이 한도(50MB)를 넘거나 큰 파일이 터널에서 끊김 | 10MB 안팎 조각으로 나눠 올리거나, 드라이브에 올린 뒤 경로로 가져오기(9-3) |
+| `실패: HTTP 524` | 요청 처리가 100초를 넘어 터널(cloudflared)이 끊음. 큰 파일 가져오기·긴 작업에서 남 | 서버에서는 계속 처리 중일 수 있으니 1~2분 뒤 [자료]·[작업] 탭을 새로고침해 결과부터 확인. 업로드는 더 작은 조각(10MB 안팎)으로, 큰 파일은 경로로 가져오기(9-3) |
+| PIN이 맞는데 로그인이 5분간 막힘 | 외부 주소로 들어오면 모든 접속이 같은 주소(127.0.0.1)로 보여서, 누구든 5분 안에 8번 틀리면 **모두** 5분간 잠김 | 5분 기다린 뒤 다시. 주소가 남에게 알려졌다면 `!pkill cloudflared` 후 4-11로 새 주소 만들기(13장) |
 | `이미 가져온 파일입니다`인데 자료가 없음 | 문서를 지워도 파일 기록이 남음 | 9-3 마지막의 `fix_files.py` |
 | 의미 검색 색인 중 GPU를 안 씀 (`nvidia-smi` 메모리 0) | 색인 장치 설정이 기본 `cpu` | 9-4의 `set_emb.py`로 `device: auto` |
 | `Found an incompatible version of torchao` | 코랩에 미리 깔린 `torchao` 충돌 | 4-4의 `torchao` 해결 |
 | 노트북 `저장하지 못함 (Google Drive에 파일이 없어…)` | 노트북 파일이 삭제되었거나 읽기 전용 | **파일 → 사본 저장**으로 새 노트를 만들어 사용 (LearnBox 데이터와 무관) |
 | `unrecognized arguments: …` (명령에 한글·공백 경로) | 경로를 따옴표로 감싸지 않음 / 실제 파일 이름과 다름 | 경로를 큰따옴표로 감싸고 `!ls`로 이름 확인 |
 
-로그 한 번에 보기:
-```
-!echo "--- 프로세스 ---"; ps aux | grep -E "[l]earnbox|[c]loudflared" | head -5
-!echo "--- 서버 로그 ---"; tail -n 20 /content/server.log
-!echo "--- 터널 로그 ---"; tail -n 5 /content/tunnel.log
-```
-
 ---
 
 ## 13. 보안과 주의 사항
 
 - **외부 주소는 누구나 열 수 있습니다.** 주소를 공유하지 말고, 관리자 PIN은 길고 복잡하게 정하세요. 다 쓰면 `!pkill cloudflared`.
+- **외부 주소(터널)로 들어오는 접속은 서버에 모두 `127.0.0.1`로 보입니다.** 그래서 로그인 잠금(5분 안에 8번 틀리면 5분 잠금)이 사람별이 아니라 **전체**에 걸립니다. 누군가 PIN을 계속 틀리면 나도 5분간 못 들어가고, 작업 기록의 접속 주소도 모두 `127.0.0.1`로 남습니다.
+- 외부 주소를 쓰는 동안에는 **사용자 PIN도 6자 이상**으로 정하세요(최소 4자이지만 짧으면 맞히기 쉬움). 바꾸려면 서버를 끄고 `!cd /content/claud && python -m learnbox --data /content/data init --user-pin 새사용자PIN --admin-pin 새관리자PIN`.
 - **온라인 모델**을 쓰면 질문과 검색된 자료 일부가 외부(Anthropic)로 전송됩니다.
 - **수집**은 robots.txt와 수집 허용 시간대를 지킵니다. 사이트 약관과 저작권(위키백과 CC BY-SA, 나무위키 CC BY-NC-SA 등)을 확인하세요.
 - **드라이브에 올린 자료는 구글 계정에 저장됩니다.** 민감한 자료는 올리지 마세요.
@@ -887,7 +1008,8 @@ from google.colab import drive
 drive.mount('/content/drive')
 ```
 ```
-!git clone -b claude/vibe-scraping-ai-engine-din8fn https://github.com/gangdohyeon322-stack/claud.git /content/claud
+BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌면 이 줄만 고칩니다
+!git clone -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud
 !pip install -q -r /content/claud/requirements.txt -r /content/claud/requirements-train.txt
 !cd /content/claud && python -m learnbox.setup_accel
 ```
@@ -901,6 +1023,7 @@ drive.mount('/content/drive')
 !cp "/content/drive/MyDrive/LearnBox/최신/learnbox.db" "/content/drive/MyDrive/LearnBox/최신/config.json" /content/data/
 !cp -r "/content/drive/MyDrive/LearnBox/최신/models" /content/data/ 2>/dev/null
 !cp -r "/content/drive/MyDrive/LearnBox/최신/files" /content/data/ 2>/dev/null
+!mkdir -p /content/data/datasets && cp "/content/drive/MyDrive/LearnBox/최신/datasets/"*.jsonl /content/data/datasets/ 2>/dev/null
 !ls /content/data
 ```
 ```
