@@ -175,3 +175,24 @@ HUD: position (big "2nd /8"), lap x/y, race time, current lap, last & best lap, 
 
 ## main.js — owner: INTEGRATOR
 Boot, fixed-step loop (`requestAnimationFrame`, accumulate, 1/120 physics), state machine (menu → loading → race → results), creating cars (player + AI from settings, random distinct models/colors), grid placement (player starts mid-pack in race, pole in timetrial), world assembly, clear `car.events` at start of frame, call order per step: `track.update → controls (input/AI) → Physics.step each → Physics.slipstream → Physics.collideCars → race.update`; per frame: `Audio.handleEvents/update → renderer.render → UI.hud → Input.endFrame`. Pause, restart, camera toggle, reset car, GP flow & points, records/ghost saving, notifications from events, debug hook `window.__TH` exposing `{ state, race, world, startRace(config) }` for automated tests.
+
+## MOBILE CONTROLS & HANDLING ASSISTS (applies to input.js, physics.js, ui.js, main.js)
+Reference design: a proven mobile kart racer. Goal: playable one-handed-ish on a phone in landscape, never frustrating.
+- Mobile detection: `RG.MOBILE = matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad/.test(navigator.userAgent)` (set in input.js at load, guarded for Node), add class `mobile` to `<html>`. Touch controls shown whenever RG.MOBILE or a touch event happens.
+- Settings (owned by UI, persisted, read by input/main): `controlScheme: 'buttons'|'tilt'|'swipe'` (default buttons), `autoAccel: true` on mobile (default false on desktop), `steerAssist: 'off'|'low'|'high'` (default 'low' mobile, 'off' desktop), `touchSize: 0.8..1.3` (default 1), `haptics: true`.
+- Touch layout (input.js builds `#touch-controls`, all sizes use `env(safe-area-inset-*)`):
+  - Bottom-left: two big round steer buttons ◀ ▶ (≈84px, gap 14px). **Slide between them without lifting** (release pointer capture on pointerdown, set on pointerenter while `e.buttons`), release on pointerup/cancel/leave.
+  - Bottom-right: BIG `DRIFT` button (≈100px, gold), `NITRO` (≈80px, cyan, shows tank fill as a ring via CSS conic-gradient `--fill`, set from main/UI each frame via `RG.Input.setNitroFill(v)`), small `BRAKE` (≈66px). With autoAccel, throttle = 1 unless BRAKE held (brake held at low speed = reverse).
+  - Top tools row (44px square): pause Ⅱ, reset ↺, mute ♪ (+ camera ◎).
+  - `tilt` scheme: steer from DeviceOrientation (gamma/beta depending on landscape orientation), calibrate on race start (store neutral), ±25° = full lock, deadzone 2°, smoothing; iOS `DeviceOrientationEvent.requestPermission()` requested from a user tap (the settings toggle / start button). Steer buttons hidden in tilt mode.
+  - `swipe` scheme: drag anywhere in left 45% of screen = analog steering slider (horizontal offset from touch-down point, ±70px full lock), shows a faint knob where the thumb is.
+  - Analog steer values from tilt/swipe/gamepad are passed as-is; buttons give -1/0/1.
+  - `contextmenu` prevented, `touch-action:none`, no text selection/callout, `blur`/`visibilitychange` release all inputs (main auto-pauses on hidden).
+  - `navigator.vibrate` (if haptics): wall hit 30ms, collide 20ms, mini-turbo 15ms, lap 40ms — exposed as `RG.Input.haptic(ms)`.
+- Portrait on mobile → full-screen "가로로 돌려 주세요 / Rotate your phone" overlay (tap to dismiss). START button on mobile requests fullscreen + `screen.orientation.lock('landscape')` (catch errors).
+- Mobile HUD (ui.js, `.mobile` rules): compact — position top-right, lap/time top-center small, minimap smaller (~110px) under position, speed shown as compact digital number (no big gauge), leaderboard hidden (or top 3), nitro/drift indicators near the right thumb buttons, nothing under the thumb zones (bottom-left 220×140, bottom-right 300×160). Menus: big tap targets (≥44px), fit 844×390 without scrolling.
+- Handling assists (physics.js, applied when `car.assist` is set by main from settings; AI never uses them):
+  - Steering input smoothing: `steerIn = lerp(steerIn, input, 1-exp(-rate*dt))` with rate ≈ 13 (digital) and speed-sensitive max steer.
+  - Forgiving drift (also default for keyboard): drift starts when handbrake + |steer|>0.35 + speed>200; the drift **direction locks** to the initial steer sign; while drifting, steer only tightens/widens the arc (rate = dir*(base + k*steer*dir)), never flips the car; releasing the button exits the drift smoothly and fires mini-turbo by charge level. Drift cancels on wall hit / big slowdown.
+  - `steerAssist` low/high: blend a small (low 15%, high 35%) steer correction toward the AI racing line target (RG.AI.racingLine) and reduce counter-slip (auto countersteer); 'high' also auto-brakes (eases throttle) when entering a corner far too fast. Never fully takes control.
+  - Wall-scrape assist: on glancing wall hits (< 25°) align the car with the wall instead of bouncing it back into the track.
