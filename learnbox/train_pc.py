@@ -1118,7 +1118,10 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
         model.config.use_cache = False
     except AttributeError:
         pass
-    _to_train_device(model, dev, tdev)
+    # TPU에서 이어 학습(어댑터 불러오기)할 때는 어댑터를 CPU에서 붙인 뒤에 TPU로 옮긴다:
+    # 모델이 이미 TPU에 있으면 PEFT가 safetensors에 device "tpu"를 넘겨 "device tpu is invalid"가 난다.
+    if not (accel.is_tpu(dev) and (ck_dir is not None or rdir)):
+        _to_train_device(model, dev, tdev)
     if use_ckpt:
         _enable_checkpointing(model)
     check_cancel()
