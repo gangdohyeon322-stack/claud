@@ -83,8 +83,9 @@ drive.mount('/content/drive')
 ### 2-1. 데이터 압축
 
 1. PC의 LearnBox 프로젝트 폴더에서 **`data` 폴더**를 찾습니다(`learnbox`, `web` 폴더가 있는 곳).
-2. `data` 폴더를 **우클릭 → 압축(zip)** 합니다. 결과 파일 이름은 `data.zip`입니다.
-3. 용량이 너무 크면(1GB 이상) 새 폴더에 `learnbox.db`와 `config.json`만 복사해서 그 폴더를 압축해도 됩니다.
+2. `data` 폴더를 **더블클릭해서 안으로 들어간 뒤**, 안의 파일·폴더를 **모두 선택(Ctrl+A) → 우클릭 → 압축(zip)** 합니다. 만든 파일 이름을 `data.zip`으로 바꿉니다.
+   - `data` 폴더 자체를 우클릭해 압축하면 zip 안에 `data` 폴더가 한 겹 더 생깁니다. 그렇게 만들었어도 4-5 셀이 자동으로 바로잡지만, 안의 내용을 압축하는 쪽이 확실합니다.
+3. 용량이 너무 크면(1GB 이상) `data` 폴더 안에서 `learnbox.db`와 `config.json` **두 파일만** 선택해 압축해도 됩니다.
 
 ### 2-2. 드라이브에 올리기
 
@@ -205,9 +206,10 @@ TPU 확인 (TPU 런타임일 때만, 서버를 켜기 전에):
 ```
 !mkdir -p /content/data
 !unzip -q -o "/content/drive/MyDrive/LearnBox/data.zip" -d /content/data
+!if [ ! -f /content/data/config.json ] && [ -f /content/data/data/config.json ]; then mv /content/data/data/* /content/data/ && rmdir /content/data/data && echo "한 겹 들어간 data 폴더를 바로잡았습니다"; fi
 !ls /content/data
 ```
-**확인:** `config.json`, `learnbox.db` (그리고 `datasets`, `models`)가 보이면 성공.
+**확인:** `config.json`, `learnbox.db` (그리고 `datasets`, `models`)가 보이면 성공. `data` 폴더만 보이고 `config.json`이 없으면 zip 구조가 다른 것이니 2-1대로 다시 압축하세요.
 
 > `-o`는 질문 없이 덮어쓰기입니다. `replace …? [y]es, [n]o, [A]ll, [N]one` 질문이 나오면 `N`을 입력하고, 위 명령을 다시 실행하세요.
 
@@ -307,7 +309,7 @@ else:
 3. 프로그램 받기 (4-3)
 4. 패키지 설치 (4-4)
 5. **백업에서 복원** (아래)
-6. 체크포인트 위치 설정 (4-7) — 백업한 `config.json`에 이미 들어 있으면 생략 가능
+6. 체크포인트 위치 확인 (4-7, 필수) — 백업한 `config.json`에 이미 들어 있으면 다시 설정할 필요는 없고, 4-7의 `grep`으로 확인만 합니다
 7. 서버 켜기·확인 (4-8, 4-9)
 8. cloudflared 설치·주소 (4-10, 4-11)
 
@@ -497,7 +499,7 @@ TPU 세션 시간이 끝나 끊긴 학습을 다음날 T4에서, T4에서 끊긴
 
 ### 9-3. 파일 가져오기
 
-웹: [자료] 탭 → 파일 선택(끌어다 놓기). txt, md, csv, tsv, json, jsonl, html, xml, pdf(글자가 있는 PDF만), docx(본문 문단만), srt, log 지원. `.doc`, `.hwp`, 스캔 PDF, `.pptx`는 안 됩니다(먼저 docx나 txt로 바꾸세요).
+웹: [자료] 탭 → 파일 선택(끌어다 놓기). txt, md(markdown), csv, tsv, json, jsonl, html(htm), xml, pdf(글자가 있는 PDF만), docx(본문 문단만), srt, log 지원. `.doc`, `.hwp`, 스캔 PDF, `.pptx`는 안 됩니다(먼저 docx나 txt로 바꾸세요).
 
 **한도 (기본값)**
 - 파일 하나 최대 **50MB**
@@ -546,8 +548,9 @@ print(c['ingest'])
 3. 메모리가 부족해 멈추면 나눠서 가져옵니다(한도를 올리지 않아도 됩니다).
 ```
 !cd /content/input && split -l 4000 -d raw_crawled.jsonl part_
-!cd /content/claud && for f in /content/input/part_*; do python -m learnbox --data /content/data ingest "$f"; done
+!cd /content/claud && ls /content/input/part_* | xargs -n 1 python -m learnbox --data /content/data ingest
 ```
+- 조각마다 차례로 가져옵니다. 하나가 실패해도 다음 조각으로 넘어갑니다.
 
 4. 끝나면 확인하고, 백업합니다([10장](#10-백업)).
 ```
@@ -739,7 +742,7 @@ print(f"전체 {total:,}문장 / 남김 {kept:,} / 제거 {drop:,}")
 **원칙**
 - 백업은 **서버와 모든 작업(학습·색인·가져오기)이 끝난 뒤에만** 합니다. 쓰는 중인 DB를 복사하면 깨진 백업이 만들어집니다.
 - 파일을 `cp`로 직접 복사하지 말고 아래 스크립트(SQLite 공식 백업 방식)를 씁니다.
-- 백업은 **검사를 통과한 것만** 남깁니다. 검사에 실패하면 기존 백업은 그대로 둡니다.
+- 백업은 **검사를 통과한 것만** 남깁니다. 검사에 실패하거나, 작업 DB가 없거나, 문서 수가 기존 백업의 절반 아래로 줄었으면 멈추고 기존 백업은 그대로 둡니다(빈 DB로 덮어쓰는 사고 방지).
 - 백업은 항상 같은 폴더(`LearnBox/최신`)를 갱신합니다. 바뀐 모델·파일만 복사하므로 두 번째부터 빠릅니다.
 - 하루에 한 번, 갱신하기 전의 `최신`을 `이전_날짜` 폴더로 복사해 둡니다(최근 3개만 남김). 잘못된 상태로 백업해도 전날 상태로 돌아갈 수 있습니다.
 
@@ -752,9 +755,34 @@ data = "/content/data"
 base = "/content/drive/MyDrive/LearnBox"
 dst_root = os.path.join(base, "최신")
 KEEP_PREV = 3   # 날짜별 이전 세트를 몇 개 남길지 (0이면 만들지 않음)
+FORCE = "--force" in sys.argv   # 문서 수가 크게 줄어도 백업 (일부러 지웠거나 새로 시작했을 때만)
+now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9)))   # 한국 시간
+
+# 0) 작업 DB가 정상인지 먼저 확인 (없는 DB를 열면 빈 DB가 새로 생겨 백업을 덮어씀)
+src_db = os.path.join(data, "learnbox.db")
+def doc_count(path):
+    if not os.path.exists(path):
+        return None
+    try:
+        c = sqlite3.connect(path)
+        n = c.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+        c.close()
+        return n
+    except sqlite3.Error:
+        return None
+new_n = doc_count(src_db)
+if new_n is None:
+    print("중단: /content/data/learnbox.db가 없거나 읽을 수 없습니다. 기존 백업은 그대로 둡니다.")
+    print("      새 세션이면 5장으로 복원부터 하세요. 처음 시작했다면 서버를 한 번 켰다 끈 뒤 백업하세요.")
+    sys.exit(1)
+old_n = doc_count(os.path.join(dst_root, "learnbox.db"))
+if old_n and new_n < old_n / 2 and not FORCE:
+    print(f"중단: 문서 수가 기존 백업 {old_n:,}개 → 지금 {new_n:,}개로 절반 넘게 줄었습니다. 기존 백업은 그대로 둡니다.")
+    print("      복원을 빠뜨린 것이 아닌지 확인하세요. 일부러 지웠거나 새로 시작했다면: !python /content/backup_drive.py --force")
+    sys.exit(1)
 
 # 1) 하루 한 번, 갱신 전의 최신을 이전_날짜로 남김
-prev = os.path.join(base, "이전_" + datetime.date.today().isoformat())
+prev = os.path.join(base, "이전_" + now.date().isoformat())
 if KEEP_PREV > 0 and os.path.isdir(dst_root) and not os.path.exists(prev):
     shutil.copytree(dst_root, prev, ignore=shutil.ignore_patterns("*.tmp"))
     print("이전 세트 보관:", prev)
@@ -765,7 +793,6 @@ for d in olds[:max(0, len(olds) - KEEP_PREV)]:
 os.makedirs(dst_root, exist_ok=True)
 
 # 2) DB: SQLite 백업 → 검사 → 통과한 것만 교체
-src_db = os.path.join(data, "learnbox.db")
 tmp_db = os.path.join(dst_root, "learnbox.db.tmp")
 if os.path.exists(tmp_db):
     os.remove(tmp_db)
@@ -813,8 +840,8 @@ if not os.path.abspath(ck or os.path.join(data, "checkpoints")).startswith("/con
     print("경고: 체크포인트가 드라이브가 아닌 곳(" + (ck or "/content/data/checkpoints") + ")에 저장됩니다.")
     print("      세션이 끝나면 사라지고 이 백업에도 들어가지 않습니다. 4-7 설정을 하세요.")
 
-open(os.path.join(dst_root, "백업시각.txt"), "w", encoding="utf-8").write(datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
-print("드라이브 백업 갱신 완료")
+open(os.path.join(dst_root, "백업시각.txt"), "w", encoding="utf-8").write(now.strftime("%Y-%m-%d %H:%M") + f" (한국 시간, 문서 {new_n:,}개)")
+print(f"드라이브 백업 갱신 완료 (문서 {new_n:,}개)")
 ```
 
 ### 10-2. 백업 실행
@@ -830,12 +857,14 @@ print("드라이브 백업 갱신 완료")
 !python /content/backup_drive.py
 !cat "/content/drive/MyDrive/LearnBox/최신/백업시각.txt"
 ```
-- `드라이브 백업 갱신 완료`가 나와야 합니다. `백업 검사 실패`가 나오면 DB가 이미 손상된 것이니 [12장](#12-문제-해결)을 보세요.
+- `드라이브 백업 갱신 완료 (문서 N개)`가 나와야 합니다. `백업 검사 실패`가 나오면 DB가 이미 손상된 것이니 [12장](#12-문제-해결)을 보세요.
+- `중단: …learnbox.db가 없거나 읽을 수 없습니다`: 새 세션에서 복원(5장)을 안 하고 백업한 경우입니다. 복원부터 하세요.
+- `중단: 문서 수가 … 절반 넘게 줄었습니다`: 복원을 빠뜨렸거나 자료가 지워진 경우입니다. LearnBox를 **일부러 초기화했거나 문서를 지운 것이 맞을 때만** `!python /content/backup_drive.py --force`로 백업합니다.
 - 백업에 들어가는 것: `learnbox.db`(자료·작업 기록·의미 검색 색인), `config.json`(설정과 PIN 해시), `models/`(학습한 모델), `files/`(가져온 원본 파일), `datasets/`(Q&A·대화 학습 데이터 `qa.jsonl`, `chat.jsonl`).
 - 체크포인트는 백업에 들어가지 않습니다. 4-7 설정으로 드라이브(`LearnBox/ckpt`)에 바로 저장되게 해 두세요. 설정이 안 되어 있으면 백업 때 `경고:`가 나옵니다.
 - 학습이나 색인이 **끝난 뒤** 백업해야 결과가 모두 들어갑니다.
 - 드라이브 공간이 DB와 모델 크기만큼 남아 있어야 합니다.
-- 날짜별 이전 세트(`이전_2026-11-30` 등)는 모델까지 복사하므로 드라이브 공간을 그만큼 더 씁니다. 공간이 부족하면 스크립트의 `KEEP_PREV`를 1로 줄이거나 0으로 끕니다. 그날 처음 백업할 때만 만들어지므로, 같은 날 잘못된 상태로 두 번 백업하면 그날 아침 상태(`이전_오늘날짜`)로만 돌아갈 수 있습니다.
+- 날짜별 이전 세트(`이전_2026-11-30` 등)는 모델까지 복사하므로 드라이브 공간을 그만큼 더 씁니다. 공간이 부족하면 스크립트의 `KEEP_PREV`를 1로 줄이거나 0으로 끕니다. 날짜는 한국 시간 기준이고 그날 처음 백업할 때만 만들어지므로, 같은 날 잘못된 상태로 두 번 백업하면 그날 첫 백업 전 상태(`이전_오늘날짜`)로만 돌아갈 수 있습니다.
 
 ### 10-3. 복원
 
@@ -858,6 +887,22 @@ import sqlite3, shutil, os, sys, datetime
 base = r"E:\LearnBox_backup"                # 외장하드 경로(드라이브 문자에 맞게 수정)
 dst_root = os.path.join(base, "최신")
 KEEP_PREV = 3                                # 날짜별 이전 세트 개수 (0이면 만들지 않음)
+FORCE = "--force" in sys.argv                # 문서 수가 크게 줄어도 백업 (일부러 지웠을 때만)
+src_db = os.path.join("data", "learnbox.db")
+def doc_count(path):
+    if not os.path.exists(path):
+        return None
+    try:
+        c = sqlite3.connect(path); n = c.execute("SELECT COUNT(*) FROM documents").fetchone()[0]; c.close()
+        return n
+    except sqlite3.Error:
+        return None
+new_n = doc_count(src_db)
+if new_n is None:
+    print("중단: data\\learnbox.db가 없거나 읽을 수 없습니다. LearnBox 폴더에서 실행했는지 확인하세요."); sys.exit(1)
+old_n = doc_count(os.path.join(dst_root, "learnbox.db"))
+if old_n and new_n < old_n / 2 and not FORCE:
+    print(f"중단: 문서 수가 {old_n:,} → {new_n:,}로 절반 넘게 줄었습니다. 일부러 지웠다면 backup.py --force"); sys.exit(1)
 os.makedirs(base, exist_ok=True)
 prev = os.path.join(base, "이전_" + datetime.date.today().isoformat())
 if KEEP_PREV > 0 and os.path.isdir(dst_root) and not os.path.exists(prev):
@@ -866,7 +911,6 @@ olds = sorted(d for d in os.listdir(base) if d.startswith("이전_"))
 for d in olds[:max(0, len(olds) - KEEP_PREV)]:
     shutil.rmtree(os.path.join(base, d))
 os.makedirs(dst_root, exist_ok=True)
-src_db = os.path.join("data", "learnbox.db")
 tmp_db = os.path.join(dst_root, "learnbox.db.tmp")
 if os.path.exists(tmp_db):
     os.remove(tmp_db)
@@ -895,12 +939,12 @@ if os.path.isdir(ds):
         if f.endswith(".jsonl"):
             sync_file(os.path.join(ds, f), os.path.join(dst_root, "datasets", f))
 open(os.path.join(dst_root, "백업시각.txt"), "w", encoding="utf-8").write(datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
-print("백업 갱신 완료")
+print(f"백업 갱신 완료 (문서 {new_n:,}개)")
 ```
 ```
 .venv\Scripts\python backup.py
 ```
-- 코랩 스크립트와 같이 `datasets/`를 넣고, 하루 한 번 `이전_날짜` 세트를 남깁니다. 체크포인트(`data\checkpoints`)는 넣지 않습니다(학습이 끝나면 필요 없음).
+- 코랩 스크립트와 같이 `datasets/`를 넣고, 하루 한 번 `이전_날짜` 세트를 남기며, DB가 없거나 문서 수가 절반 넘게 줄면 멈춥니다. 체크포인트(`data\checkpoints`)는 넣지 않습니다(학습이 끝나면 필요 없음).
 
 ---
 
@@ -939,10 +983,11 @@ print("백업 갱신 완료")
 !echo "--- 터널 로그 ---"; tail -n 5 /content/tunnel.log
 ```
 
-로그 파일이 너무 커졌을 때(세션을 오래 켜 두면 커짐, 50MB가 넘는 로그를 마지막 2,000줄만 남기고 줄임):
+로그 파일이 너무 커졌을 때(세션을 오래 켜 두면 커짐, 50MB가 넘는 로그를 마지막 2,000줄만 남기고 줄임). **서버·학습·터널을 끈 뒤** 실행합니다:
 ```
-!for f in /content/*.log; do [ -f "$f" ] && [ $(stat -c%s "$f") -gt 52428800 ] && tail -n 2000 "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done; ls -lh /content/*.log
+!for LOGF in /content/*.log; do [ -f "$LOGF" ] && [ $(stat -c%s "$LOGF") -gt 52428800 ] && tail -n 2000 "$LOGF" > "$LOGF.tmp" && mv "$LOGF.tmp" "$LOGF"; done; ls -lh /content/*.log
 ```
+- 켜 둔 채로 줄이면 프로그램이 지워진 옛 파일에 계속 써서, 그 뒤 로그가 `tail`에 보이지 않습니다.
 - 로그는 서버·학습을 다시 켤 때 `>`로 새로 쓰므로 보통은 필요 없습니다.
 
 | 증상 | 원인 | 해결 |
@@ -959,6 +1004,8 @@ print("백업 갱신 완료")
 | 주소는 나오는데 `502` | 터널이 서버에 못 붙음 | 4-9가 200인지 확인 → 20~30초 뒤 새로고침 |
 | 주소가 안 나옴 | 터널이 아직 준비 중 / 설치 실패 | `!tail -n 10 /content/tunnel.log`, `!which cloudflared` 확인 |
 | `replace /content/config.json? [y]es, [n]o…` | zip을 `/content`에 바로 풂 | `N` 입력 → 4-5처럼 `-d /content/data`, `-o` 사용 |
+| 압축을 풀었는데 `/content/data`에 `data` 폴더만 있음 | `data` 폴더 자체를 압축함 | 4-5 셀을 다시 실행(자동으로 바로잡음), 다음부터 2-1처럼 폴더 안의 내용을 압축 |
+| 백업 때 `중단: …없거나 읽을 수 없습니다` / `중단: 문서 수가 … 줄었습니다` | 복원 전에 백업함 / 자료가 지워짐 | 10-2의 설명 참고. 일부러 초기화했을 때만 `--force` |
 | `cp: … backup/: Not a directory` | `backup`이 파일로 생김 | `!mv …/LearnBox/backup …/LearnBox/backup_old.db` 후 `mkdir -p …/backup` |
 | `find`에 `data.zip`이 두 개 | 다른 폴더에도 올림 | `LearnBox/data.zip` 쪽을 사용 |
 | 모델 목록이 비어 있음 | 모델 복원 누락 | 5장 복원의 models 복사 → 서버 재시작 |
@@ -979,7 +1026,7 @@ print("백업 갱신 완료")
 | `unable to open database file` | `/content/data/learnbox.db`가 없음 (런타임이 바뀌어 `/content`가 지워짐) | `!ls /content/data` 확인 → 5장으로 백업 복원 |
 | 웹 업로드에서 `올리지 못했습니다 (연결이 끊겼습니다)` | 파일이 한도(50MB)를 넘거나 큰 파일이 터널에서 끊김 | 10MB 안팎 조각으로 나눠 올리거나, 드라이브에 올린 뒤 경로로 가져오기(9-3) |
 | `실패: HTTP 524` | 요청 처리가 100초를 넘어 터널(cloudflared)이 끊음. 큰 파일 가져오기·긴 작업에서 남 | 서버에서는 계속 처리 중일 수 있으니 1~2분 뒤 [자료]·[작업] 탭을 새로고침해 결과부터 확인. 업로드는 더 작은 조각(10MB 안팎)으로, 큰 파일은 경로로 가져오기(9-3) |
-| PIN이 맞는데 로그인이 5분간 막힘 | 외부 주소로 들어오면 모든 접속이 같은 주소(127.0.0.1)로 보여서, 누구든 5분 안에 8번 틀리면 **모두** 5분간 잠김 | 5분 기다린 뒤 다시. 주소가 남에게 알려졌다면 `!pkill cloudflared` 후 4-11로 새 주소 만들기(13장) |
+| PIN이 맞는데 `로그인 실패가 많습니다` | 외부 주소로 들어오면 모든 접속이 같은 주소(127.0.0.1)로 보여서, 누구든 5분 안에 8번 틀리면 **모두** 잠김. 그 실패들 중 첫 실패로부터 5분이 지나면 풀림(최대 5분) | 최대 5분 기다린 뒤 다시. 주소가 남에게 알려졌다면 `!pkill cloudflared` 후 4-11로 새 주소 만들기(13장) |
 | `이미 가져온 파일입니다`인데 자료가 없음 | 문서를 지워도 파일 기록이 남음 | 9-3 마지막의 `fix_files.py` |
 | 의미 검색 색인 중 GPU를 안 씀 (`nvidia-smi` 메모리 0) | 색인 장치 설정이 기본 `cpu` | 9-4의 `set_emb.py`로 `device: auto` |
 | `Found an incompatible version of torchao` | 코랩에 미리 깔린 `torchao` 충돌 | 4-4의 `torchao` 해결 |
@@ -991,7 +1038,7 @@ print("백업 갱신 완료")
 ## 13. 보안과 주의 사항
 
 - **외부 주소는 누구나 열 수 있습니다.** 주소를 공유하지 말고, 관리자 PIN은 길고 복잡하게 정하세요. 다 쓰면 `!pkill cloudflared`.
-- **외부 주소(터널)로 들어오는 접속은 서버에 모두 `127.0.0.1`로 보입니다.** 그래서 로그인 잠금(5분 안에 8번 틀리면 5분 잠금)이 사람별이 아니라 **전체**에 걸립니다. 누군가 PIN을 계속 틀리면 나도 5분간 못 들어가고, 작업 기록의 접속 주소도 모두 `127.0.0.1`로 남습니다.
+- **외부 주소(터널)로 들어오는 접속은 서버에 모두 `127.0.0.1`로 보입니다.** 그래서 로그인 잠금(최근 5분 안에 8번 틀리면 잠기고, 첫 실패로부터 5분이 지나면 풀림)이 사람별이 아니라 **전체**에 걸립니다. 누군가 PIN을 계속 틀리면 나도 최대 5분간 못 들어가고, 작업 기록의 접속 주소도 모두 `127.0.0.1`로 남습니다.
 - 외부 주소를 쓰는 동안에는 **사용자 PIN도 6자 이상**으로 정하세요(최소 4자이지만 짧으면 맞히기 쉬움). 바꾸려면 서버를 끄고 `!cd /content/claud && python -m learnbox --data /content/data init --user-pin 새사용자PIN --admin-pin 새관리자PIN`.
 - **온라인 모델**을 쓰면 질문과 검색된 자료 일부가 외부(Anthropic)로 전송됩니다.
 - **수집**은 robots.txt와 수집 허용 시간대를 지킵니다. 사이트 약관과 저작권(위키백과 CC BY-SA, 나무위키 CC BY-NC-SA 등)을 확인하세요.
@@ -1026,6 +1073,12 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌�
 !mkdir -p /content/data/datasets && cp "/content/drive/MyDrive/LearnBox/최신/datasets/"*.jsonl /content/data/datasets/ 2>/dev/null
 !ls /content/data
 ```
+복원 확인 (DB 검사와 체크포인트 위치):
+```
+!python -c "import sqlite3; print(sqlite3.connect('/content/data/learnbox.db').execute('PRAGMA integrity_check').fetchone()[0])"
+!grep -A 4 '"training_checkpoint"' /content/data/config.json | grep '"dir"'
+```
+(`ok`와 `"dir": "/content/drive/MyDrive/LearnBox/ckpt"`가 나오면 다음으로. `dir`이 비어 있으면 4-7 셀을 실행합니다.)
 ```
 !cd /content/claud && setsid nohup python -m learnbox --data /content/data serve --port 8750 > /content/server.log 2>&1 < /dev/null &
 ```
