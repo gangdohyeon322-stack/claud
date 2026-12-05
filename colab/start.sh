@@ -48,8 +48,7 @@ PY
 }
 if [ -f "$DATA/learnbox.db" ]; then
   echo "이미 $DATA/learnbox.db 가 있어 복원하지 않습니다 (같은 세션에서 다시 실행한 경우)."
-else
-  [ -f "$BK/learnbox.db" ] || stop "백업($BK/learnbox.db)이 없습니다. 처음 시작이면 매뉴얼 2장·4장 순서로 하세요."
+elif [ -f "$BK/learnbox.db" ]; then
   read -r R N <<<"$(dbcheck "$BK/learnbox.db")"
   [ "$R" = "ok" ] || stop "백업 DB 검사 실패($R). 매뉴얼 5장의 이전_날짜 백업이나 12장 'database disk image is malformed'를 보세요."
   echo "백업 검사 ok, 문서 $N개"
@@ -63,6 +62,26 @@ else
   read -r R2 _ <<<"$(dbcheck "$DATA/learnbox.db")"
   [ "$R2" = "ok" ] || stop "복원한 DB 검사 실패($R2). 다시 실행해 보세요."
   echo "복원 완료: $(ls "$DATA" | tr '\n' ' ')"
+elif [ -f "$DRIVE/data.zip" ]; then
+  # 백업은 없고 PC에서 올린 data.zip이 있는 처음 시작 (매뉴얼 2장·4-5)
+  echo "백업이 없어 $DRIVE/data.zip 을 풉니다."
+  mkdir -p "$DATA"
+  unzip -q -o "$DRIVE/data.zip" -d "$DATA" || stop "data.zip 풀기 실패. 파일이 다 올라갔는지 확인하세요."
+  if [ ! -f "$DATA/config.json" ] && [ -f "$DATA/data/config.json" ]; then
+    mv "$DATA"/data/* "$DATA"/ && rmdir "$DATA/data" && echo "한 겹 들어간 data 폴더를 바로잡았습니다"
+  fi
+  if [ -f "$DATA/learnbox.db" ]; then
+    read -r R3 N3 <<<"$(dbcheck "$DATA/learnbox.db")"
+    [ "$R3" = "ok" ] || stop "data.zip 안의 DB 검사 실패($R3). PC에서 서버를 끈 채 다시 압축해 올리세요."
+    echo "data.zip 검사 ok, 문서 $N3개"
+  fi
+elif [ -n "${LB_USER_PIN:-}" ] && [ -n "${LB_ADMIN_PIN:-}" ]; then
+  echo "백업도 data.zip도 없어 빈 상태로 새로 시작합니다."
+  mkdir -p "$DATA/datasets"
+  PYTHONPATH="$CODE" python -m learnbox --data "$DATA" init --user-pin "$LB_USER_PIN" --admin-pin "$LB_ADMIN_PIN" \
+    || stop "PIN 설정 실패(사용자 4자 이상, 관리자 6자 이상, 서로 다르게)."
+else
+  stop "백업($BK/learnbox.db)도 $DRIVE/data.zip 도 없습니다. 빈 상태로 시작하려면 셀에서 LB_USER_PIN, LB_ADMIN_PIN을 정해 주세요(매뉴얼 14-1)."
 fi
 [ -f "$DATA/config.json" ] || stop "$DATA/config.json 이 없습니다(PIN 미설정). 매뉴얼 4-6을 보세요."
 

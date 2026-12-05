@@ -1155,6 +1155,21 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"
 !bash /content/claud/colab/start.sh
 ```
 
+처음 시작 (백업도 없는 완전 빈 상태): 같은 셀에서 PIN만 정해 줍니다.
+```
+from google.colab import drive
+drive.mount('/content/drive')
+import os
+os.environ["LB_USER_PIN"] = "사용자PIN"    # 4자 이상
+os.environ["LB_ADMIN_PIN"] = "관리자PIN"   # 6자 이상, 사용자 PIN과 다르게
+BRANCH = "claude/vibe-scraping-ai-engine-din8fn"
+!git clone -q -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud 2>/dev/null || git -C /content/claud pull -q
+!bash /content/claud/colab/start.sh
+```
+- start.sh가 알아서 고릅니다: ① 드라이브 `LearnBox/최신` 백업이 있으면 복원 → ② 없고 `LearnBox/data.zip`이 있으면 풀기(PC 데이터 올린 경우, 한 겹 들어간 구조도 자동 수정) → ③ 둘 다 없으면 위 PIN으로 빈 상태 시작.
+- PIN은 ③일 때만 쓰입니다. 시작한 뒤 이 셀의 PIN 줄은 지워 두세요(노트북에 PIN이 남지 않게).
+- 끝에 `준비 끝. 브라우저에서 여세요: 주소`가 나오면 성공입니다.
+
 끝내기 (서버·터널 끄고 백업):
 ```
 # 학습·색인·가져오기가 모두 끝난 뒤에만
