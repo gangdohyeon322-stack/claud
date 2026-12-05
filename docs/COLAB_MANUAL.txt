@@ -1142,92 +1142,58 @@ print(f"백업 갱신 완료 (문서 {new_n:,}개)")
 
 ## 14. 자주 쓰는 셀 모음
 
+설명 없이 위에서부터 복사해 붙여 넣는 셀만 모았습니다. 셀 안의 `#` 줄은 주석입니다.
+
 ### 14-1. 한 셀로 시작 · 끝내기 (권장)
 
-**시작 (다음날, 새 세션)**
+시작 (새 세션):
 ```
 from google.colab import drive
 drive.mount('/content/drive')
-BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치가 바뀌면 이 줄만 고침
+BRANCH = "claude/vibe-scraping-ai-engine-din8fn"
 !git clone -q -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud 2>/dev/null || git -C /content/claud pull -q
 !bash /content/claud/colab/start.sh
 ```
-- 설치 → 백업 검사·복원 → 체크포인트 위치 → 서버 → 외부 주소까지 한 번에 합니다. 마지막에 나온 `https://…trycloudflare.com` 주소를 엽니다.
-- 문제가 있으면 `중단: …`으로 멈추고 데이터는 건드리지 않습니다. 같은 세션에서 다시 실행해도 안전합니다.
-- Q&A용 API 키를 보안 비밀로 쓰면 이 셀 **전에** 9-9의 키 셀을 실행합니다.
 
-**끝내기** (학습·색인·가져오기가 모두 끝난 뒤에만, 진행 중인 작업은 같이 꺼집니다)
+끝내기 (서버·터널 끄고 백업):
 ```
+# 학습·색인·가져오기가 모두 끝난 뒤에만
 !bash /content/claud/colab/stop.sh
 ```
-- 일부러 초기화·삭제해서 `문서 수가 … 줄었습니다`로 멈췄을 때만 `!bash /content/claud/colab/stop.sh --force`.
 
-### 14-2. 셀을 하나씩 실행하기 (14-1이 안 될 때)
-
-**시작**
+끝내기, 일부러 초기화했을 때:
 ```
-from google.colab import drive
-drive.mount('/content/drive')
-```
-```
-BRANCH = "claude/vibe-scraping-ai-engine-din8fn"
-!git clone -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud
-!pip install -q -r /content/claud/requirements.txt -r /content/claud/requirements-train.txt
-!cd /content/claud && python -m learnbox.setup_accel
-```
-`torchao` 오류가 나면 4-4의 해결을 하고 세션을 다시 시작합니다. 다음 셀이 `ok`일 때만 복원합니다.
-```
-!python -c "import sqlite3; c=sqlite3.connect('/content/drive/MyDrive/LearnBox/최신/learnbox.db'); print(c.execute('PRAGMA integrity_check').fetchone()[0]); print('문서', c.execute('SELECT COUNT(*) FROM documents').fetchone()[0])"
-```
-```
-!mkdir -p /content/data
-!cp "/content/drive/MyDrive/LearnBox/최신/learnbox.db" "/content/drive/MyDrive/LearnBox/최신/config.json" /content/data/
-!cp -r "/content/drive/MyDrive/LearnBox/최신/models" /content/data/ 2>/dev/null
-!cp -r "/content/drive/MyDrive/LearnBox/최신/files" /content/data/ 2>/dev/null
-!cp -r "/content/drive/MyDrive/LearnBox/최신/results" /content/data/ 2>/dev/null
-!mkdir -p /content/data/datasets && cp "/content/drive/MyDrive/LearnBox/최신/datasets/"*.jsonl /content/data/datasets/ 2>/dev/null
-!ls /content/data
-```
-복원 확인 (`ok`와 `"dir": "/content/drive/…/ckpt"`가 나와야 합니다. `dir`이 비면 4-7 실행):
-```
-!python -c "import sqlite3; print(sqlite3.connect('/content/data/learnbox.db').execute('PRAGMA integrity_check').fetchone()[0])"
-!grep -A 4 '"training_checkpoint"' /content/data/config.json | grep '"dir"'
-```
-서버와 외부 주소:
-```
-!cd /content/claud && setsid nohup python -m learnbox --data /content/data serve --port 8750 > /content/server.log 2>&1 < /dev/null &
-```
-```
-!sleep 15 && timeout 10 curl -s -o /dev/null -w "서버 응답 코드: %{http_code}\n" http://127.0.0.1:8750/api/info
-```
-```
-!wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
-!dpkg -i cloudflared-linux-amd64.deb > /dev/null
-!setsid nohup cloudflared tunnel --url http://127.0.0.1:8750 > /content/tunnel.log 2>&1 < /dev/null &
-```
-```
-!sleep 15 && grep -o "https://[a-z0-9.-]*trycloudflare.com" /content/tunnel.log | head -1
+!bash /content/claud/colab/stop.sh --force
 ```
 
-**끝낼 때** (작업이 모두 끝난 뒤에만, 각각 실행. `backup_drive.py`는 10-1 셀로 먼저 만듭니다)
+### 14-2. 서버·터널
+
+다시 켜기:
+```
+!bash /content/claud/colab/start.sh
+```
+
+서버만 끄기:
 ```
 !pkill cloudflared
 !pkill -f "[l]earnbox --data"
 !sleep 5 && ps aux | grep "[l]earnbox" | head -3
 ```
+
+상태·로그:
 ```
-!python /content/backup_drive.py
-!cat "/content/drive/MyDrive/LearnBox/최신/백업시각.txt"
+!cd /content/claud && python -m learnbox --data /content/data status
+!tail -n 20 /content/server.log
 ```
 
 ### 14-3. 백업·복원 코드 (드라이브·외장하드)
 
-**① 코랩 → 드라이브** (14-1의 끝내기와 같음)
+코랩 → 드라이브:
 ```
 !bash /content/claud/colab/stop.sh
 ```
 
-**② 드라이브 백업 확인** (코랩, 서버를 끈 상태)
+드라이브 백업 확인:
 ```
 %%writefile /content/check_backup.py
 import sqlite3, os
@@ -1250,18 +1216,147 @@ for name in sorted(x for x in os.listdir(d) if x == "최신" or x.startswith("�
 !python /content/check_backup.py
 ```
 
-**③ 드라이브 → 외장하드** (PC, Drive 앱 동기화가 끝난 뒤. 드라이브 문자는 PC에 맞게)
+드라이브 → 외장하드 (PC 명령 프롬프트, Drive 앱 동기화가 끝난 뒤, 드라이브 문자는 PC에 맞게):
 ```
 python colab\pc_backup_hdd.py "G:\내 드라이브\LearnBox\최신" "E:\LearnBox_backup"
 ```
-- `외장하드 백업 완료 … 검사 ok`가 나와야 합니다. `중단`이면 외장하드의 기존 백업은 그대로입니다.
-- 일부러 초기화했을 때만 `--force`, 학습 중 체크포인트도 보관하려면 `--ckpt "G:\내 드라이브\LearnBox\ckpt"`를 붙입니다.
 
-**④ 외장하드 확인** (PC)
+체크포인트까지 외장하드로 (PC):
+```
+python colab\pc_backup_hdd.py "G:\내 드라이브\LearnBox\최신" "E:\LearnBox_backup" --ckpt "G:\내 드라이브\LearnBox\ckpt"
+```
+
+외장하드 백업 확인 (PC):
 ```
 python -c "import sqlite3; c=sqlite3.connect(r'E:\LearnBox_backup\최신\learnbox.db'); print(c.execute('PRAGMA integrity_check').fetchone()[0], c.execute('SELECT COUNT(*) FROM documents').fetchone()[0])"
 ```
 
-**⑤ 외장하드에서 되살리기**
-1. 외장하드의 `최신` 폴더를 드라이브 `LearnBox/` 안에 `최신` 이름으로 올립니다(100%까지).
-2. 코랩에서 14-1의 시작 셀을 실행합니다. 이전 시점으로 돌아가려면 `이전_날짜` 폴더 이름을 `최신`으로 바꿔 올립니다.
+외장하드에서 되살리기: 외장하드의 `최신` 폴더를 드라이브 `LearnBox/`에 올린 뒤 14-1의 시작 셀 실행.
+
+### 14-4. 자료 가져오기
+
+드라이브 `LearnBox/새자료`에 올린 파일 가져오기 (서버를 끈 상태):
+```
+!pkill -f "[l]earnbox --data"
+!sleep 5
+!mkdir -p /content/input && cp /content/drive/MyDrive/LearnBox/새자료/*.json* /content/input/
+!ls -lh /content/input
+!ls /content/input/*.json* | xargs -n 1 python -m learnbox --data /content/data ingest
+```
+
+파일이 크거나 문서가 5,000개를 넘을 때 한도 올리기:
+```
+%%writefile /content/set_ingest.py
+from learnbox.config import Config
+c = Config('/content/data')
+c.update({'ingest': {'max_file_mb': 2048, 'max_docs_per_file': 2000000}})
+print(c['ingest'])
+```
+```
+!cd /content/claud && PYTHONPATH=/content/claud python /content/set_ingest.py
+```
+
+가져온 문서 수 확인:
+```
+!cd /content/claud && python -m learnbox --data /content/data status
+```
+
+의미 검색 색인:
+```
+!cd /content/claud && python -m learnbox --data /content/data index-embeddings
+```
+
+### 14-5. 학습
+
+서버를 끈 뒤 실행합니다.
+```
+!pkill -f "[l]earnbox --data"
+!sleep 5
+```
+
+소형 AI (베이스):
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-tiny --preset base --steps 1000 --batch-size 16 --lr 0.0005 --checkpoint-minutes 5 > /content/train.log 2>&1 < /dev/null &
+```
+
+LoRA (T4는 1.5B 권장):
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-lora --base-model Qwen/Qwen2.5-1.5B-Instruct --max-steps 300 --checkpoint-minutes 5 > /content/lora.log 2>&1 < /dev/null &
+```
+
+모델 번호와 작업 번호 확인:
+```
+!cd /content/claud && python -m learnbox --data /content/data models
+!cd /content/claud && python -m learnbox --data /content/data jobs --limit 5
+```
+
+끝난 모델에 이어서 학습 (소형 AI):
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-tiny --resume 모델번호 --steps 1000 --checkpoint-minutes 5 > /content/train.log 2>&1 < /dev/null &
+```
+
+끊긴 학습 이어서 재개:
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data resume-job 작업번호 > /content/resume.log 2>&1 < /dev/null &
+```
+
+진행 확인:
+```
+!tail -n 5 /content/train.log
+!nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv
+```
+
+### 14-6. 셀을 하나씩 실행하기 (14-1이 안 될 때)
+
+```
+from google.colab import drive
+drive.mount('/content/drive')
+```
+```
+BRANCH = "claude/vibe-scraping-ai-engine-din8fn"
+!git clone -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud
+!pip install -q -r /content/claud/requirements.txt -r /content/claud/requirements-train.txt
+!cd /content/claud && python -m learnbox.setup_accel
+```
+```
+!python -c "import sqlite3; c=sqlite3.connect('/content/drive/MyDrive/LearnBox/최신/learnbox.db'); print(c.execute('PRAGMA integrity_check').fetchone()[0]); print('문서', c.execute('SELECT COUNT(*) FROM documents').fetchone()[0])"
+```
+```
+# 위 결과가 ok일 때만
+!mkdir -p /content/data
+!cp "/content/drive/MyDrive/LearnBox/최신/learnbox.db" "/content/drive/MyDrive/LearnBox/최신/config.json" /content/data/
+!cp -r "/content/drive/MyDrive/LearnBox/최신/models" /content/data/ 2>/dev/null
+!cp -r "/content/drive/MyDrive/LearnBox/최신/files" /content/data/ 2>/dev/null
+!cp -r "/content/drive/MyDrive/LearnBox/최신/results" /content/data/ 2>/dev/null
+!mkdir -p /content/data/datasets && cp "/content/drive/MyDrive/LearnBox/최신/datasets/"*.jsonl /content/data/datasets/ 2>/dev/null
+!ls /content/data
+```
+```
+!python -c "import sqlite3; print(sqlite3.connect('/content/data/learnbox.db').execute('PRAGMA integrity_check').fetchone()[0])"
+!grep -A 4 '"training_checkpoint"' /content/data/config.json | grep '"dir"'
+```
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data serve --port 8750 > /content/server.log 2>&1 < /dev/null &
+```
+```
+!sleep 15 && timeout 10 curl -s -o /dev/null -w "서버 응답 코드: %{http_code}\n" http://127.0.0.1:8750/api/info
+```
+```
+!wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+!dpkg -i cloudflared-linux-amd64.deb > /dev/null
+!setsid nohup cloudflared tunnel --url http://127.0.0.1:8750 > /content/tunnel.log 2>&1 < /dev/null &
+```
+```
+!sleep 15 && grep -o "https://[a-z0-9.-]*trycloudflare.com" /content/tunnel.log | head -1
+```
+끝낼 때:
+```
+!pkill cloudflared
+!pkill -f "[l]earnbox --data"
+!sleep 5 && ps aux | grep "[l]earnbox" | head -3
+```
+```
+!python /content/backup_drive.py
+!cat "/content/drive/MyDrive/LearnBox/최신/백업시각.txt"
+```
+(`backup_drive.py`는 10-1의 셀로 먼저 만듭니다.)
