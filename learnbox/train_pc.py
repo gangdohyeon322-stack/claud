@@ -932,6 +932,19 @@ def _optimizer_to_params(torch, opt) -> None:
                 st[k] = v.to(p.device)
 
 
+def _load_adapter(model, path: str, dev):
+    """저장된 LoRA 어댑터를 불러와 학습 가능 상태로 붙인다.
+    TPU에서는 가중치 파일(safetensors)을 반드시 CPU로 읽는다: PEFT가 장치를 스스로 고르면 'tpu'를 넘겨
+    "SafetensorError: device tpu is invalid"가 난다. 다른 장치는 예전과 똑같이 호출한다."""
+    from peft import PeftModel
+    if accel.is_tpu(dev):
+        try:
+            return PeftModel.from_pretrained(model, path, is_trainable=True, torch_device="cpu")
+        except TypeError:  # torch_device를 모르는 오래된 PEFT
+            pass
+    return PeftModel.from_pretrained(model, path, is_trainable=True)
+
+
 def _save_adapter(model, path, dev) -> None:
     """PEFT 어댑터 저장 (임베딩은 학습하지 않으므로 저장 안 함).
 
@@ -1118,20 +1131,17 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
         model.config.use_cache = False
     except AttributeError:
         pass
-    # TPU에서 이어 학습(어댑터 불러오기)할 때는 어댑터를 CPU에서 붙인 뒤에 TPU로 옮긴다:
-    # 모델이 이미 TPU에 있으면 PEFT가 safetensors에 device "tpu"를 넘겨 "device tpu is invalid"가 난다.
-    if not (accel.is_tpu(dev) and (ck_dir is not None or rdir)):
-        _to_train_device(model, dev, tdev)
+    _to_train_device(model, dev, tdev)
     if use_ckpt:
         _enable_checkpointing(model)
     check_cancel()
     if ck_dir is not None:
         try:
-            model = PeftModel.from_pretrained(model, str(ck_dir / _CKPT_ADAPTER), is_trainable=True)
+            model = _load_adapter(model, str(ck_dir / _CKPT_ADAPTER), dev)
         except Exception as e:
             raise ValueError(f"체크포인트의 LoRA 어댑터를 불러오지 못했습니다: {e}. 이어서 할 수 없습니다.") from e
     elif rdir:
-        model = PeftModel.from_pretrained(model, str(rdir), is_trainable=True)
+        model = _load_adapter(model, str(rdir), dev)
     else:
         model = get_peft_model(model, LoraConfig(r=lora_r, lora_alpha=lora_alpha, lora_dropout=0.05,
                                                  target_modules="all-linear", task_type="CAUSAL_LM"))
