@@ -7,16 +7,22 @@
 
 ## 빠른 시작
 
-**드라이브에 백업(`LearnBox/최신`)이 이미 있을 때**
-1. 런타임을 고르고(3장) 드라이브를 연결합니다:
+**드라이브에 백업(`LearnBox/최신`)이 이미 있을 때: 셀 하나로 시작, 셀 하나로 끝내기**
+1. 런타임을 고르고(3장) 아래 **한 셀**을 실행합니다(드라이브 연결 → 프로그램 받기 → 설치 → 백업 검사·복원 → 체크포인트 위치 → 서버 → 외부 주소):
 ```
 from google.colab import drive
 drive.mount('/content/drive')
+BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌면 이 줄만 고칩니다
+!git clone -q -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud 2>/dev/null || git -C /content/claud pull -q
+!bash /content/claud/colab/start.sh
 ```
-2. [14장](#14-자주-쓰는-셀-모음)의 **새 세션 준비** 셀을 위에서부터 차례로 실행합니다(프로그램 받기·설치 → 백업 검사·복원 → 서버 켜기 → 외부 주소).
-3. 마지막 셀에 나온 `https://…trycloudflare.com` 주소를 브라우저에서 열고 PIN으로 로그인합니다.
+2. 마지막에 나온 `준비 끝. 브라우저에서 여세요: https://…trycloudflare.com` 주소를 열고 PIN으로 로그인합니다.
+3. 끝낼 때(학습·색인·가져오기가 끝난 뒤)는 이 **한 셀**로 서버를 끄고 드라이브에 백업합니다:
+```
+!bash /content/claud/colab/stop.sh
+```
 
-끝낼 때는 14장의 **끝낼 때** 셀(서버 끄기 → 백업)을 실행합니다. 백업이 없는 처음이라면 2장 → 4장 순서로 하세요.
+자세한 설명은 [14장](#14-자주-쓰는-셀-모음)에 있습니다. 백업이 없는 처음이라면 2장 → 4장 순서로 하세요.
 
 ## 무엇을 하려면 어디를 보나
 
@@ -301,6 +307,8 @@ else:
 ---
 
 ## 5. 다음날 이어서 시작하기
+
+> **가장 쉬운 방법:** [14-1](#14-1-한-셀로-시작--한-셀로-끝내기-권장)의 셀 하나로 아래 과정을 한 번에 합니다. 아래는 셀을 하나씩 실행하는 방법입니다.
 
 새 세션은 `/content`가 비어 있으므로 다음 순서로 다시 준비합니다. **PIN 설정(4-6)은 하지 않습니다.**
 
@@ -748,6 +756,8 @@ print(f"전체 {total:,}문장 / 남김 {kept:,} / 제거 {drop:,}")
 
 ### 10-1. 백업 스크립트 만들기 (세션마다 한 번)
 
+> 14-1의 `stop.sh`를 쓰면 이 셀은 필요 없습니다(저장소의 `colab/backup_drive.py`가 같은 내용입니다). 셀을 하나씩 실행할 때만 아래로 만듭니다.
+
 ```
 %%writefile /content/backup_drive.py
 import sqlite3, shutil, os, sys, json, datetime
@@ -794,12 +804,17 @@ os.makedirs(dst_root, exist_ok=True)
 
 # 2) DB: SQLite 백업 → 검사 → 통과한 것만 교체
 tmp_db = os.path.join(dst_root, "learnbox.db.tmp")
-if os.path.exists(tmp_db):
-    os.remove(tmp_db)
+for p in (tmp_db, tmp_db + "-wal", tmp_db + "-shm", tmp_db + "-journal"):
+    if os.path.exists(p):
+        os.remove(p)
 s = sqlite3.connect(src_db); d = sqlite3.connect(tmp_db)
-s.backup(d); d.close(); s.close()
+s.backup(d)
+d.execute("PRAGMA journal_mode=DELETE")   # 백업을 파일 하나로 (-wal·-shm 파일 없이)
+d.close(); s.close()
 
-check = sqlite3.connect(tmp_db).execute("PRAGMA integrity_check").fetchone()[0]
+cc = sqlite3.connect(tmp_db)
+check = cc.execute("PRAGMA integrity_check").fetchone()[0]
+cc.close()
 if check != "ok":
     os.remove(tmp_db)
     print("백업 검사 실패, 기존 백업은 그대로 둡니다:", check)
@@ -912,11 +927,13 @@ for d in olds[:max(0, len(olds) - KEEP_PREV)]:
     shutil.rmtree(os.path.join(base, d))
 os.makedirs(dst_root, exist_ok=True)
 tmp_db = os.path.join(dst_root, "learnbox.db.tmp")
-if os.path.exists(tmp_db):
-    os.remove(tmp_db)
+for p in (tmp_db, tmp_db + "-wal", tmp_db + "-shm", tmp_db + "-journal"):
+    if os.path.exists(p):
+        os.remove(p)
 s = sqlite3.connect(src_db); d = sqlite3.connect(tmp_db)
-s.backup(d); d.close(); s.close()
-if sqlite3.connect(tmp_db).execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+s.backup(d); d.execute("PRAGMA journal_mode=DELETE"); d.close(); s.close()   # 백업을 파일 하나로
+cc = sqlite3.connect(tmp_db); check = cc.execute("PRAGMA integrity_check").fetchone()[0]; cc.close()
+if check != "ok":
     os.remove(tmp_db); print("백업 검사 실패, 기존 백업은 그대로 둡니다"); sys.exit(1)
 os.replace(tmp_db, os.path.join(dst_root, "learnbox.db"))
 def sync_file(src, dst):
@@ -1048,6 +1065,33 @@ print(f"백업 갱신 완료 (문서 {new_n:,}개)")
 ---
 
 ## 14. 자주 쓰는 셀 모음
+
+### 14-1. 한 셀로 시작 · 한 셀로 끝내기 (권장)
+
+**시작 (다음날, 새 세션)**
+```
+from google.colab import drive
+drive.mount('/content/drive')
+BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌면 이 줄만 고칩니다
+!git clone -q -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud 2>/dev/null || git -C /content/claud pull -q
+!bash /content/claud/colab/start.sh
+```
+- 서버와 외부 주소는 **백그라운드**로 켜지므로 셀이 끝난 뒤에도 계속 돌고, 다음 셀을 바로 실행할 수 있습니다.
+- 스크립트(`colab/start.sh`)가 하는 일: ① 패키지 설치(코랩에 깔린 `torchao`가 있으면 충돌 방지를 위해 지움, TPU면 `setup_accel`) ② 백업 DB 검사(`ok`가 아니면 멈춤) → 복원 → 복원한 DB 재검사 ③ 체크포인트 위치가 드라이브가 아니면 `LearnBox/ckpt`로 맞춤 ④ 서버 켜고 응답 200까지 기다림 ⑤ cloudflared 설치 ⑥ 외부 주소가 나올 때까지 기다려 출력.
+- 문제가 있으면 `중단: …` 한 줄로 이유를 알려 주고 멈춥니다. 기존 데이터나 백업은 건드리지 않습니다.
+- 같은 세션에서 다시 실행해도 안전합니다. 이미 복원된 DB는 덮어쓰지 않고, 켜져 있는 서버·터널은 그대로 씁니다(주소가 안 나왔을 때 다시 실행).
+- 정밀도·장치를 정하려면 마지막 줄 앞에 환경변수를 붙입니다: `!LEARNBOX_AMP=off bash /content/claud/colab/start.sh` (4-8 참고).
+- Q&A용 API 키를 코랩 보안 비밀로 쓴다면, 이 셀 **전에** 9-9의 키 셀을 실행합니다.
+
+**끝내기**
+```
+!bash /content/claud/colab/stop.sh
+```
+- 터널·서버를 끄고, 꺼진 것을 확인한 뒤 10장의 백업(`colab/backup_drive.py`, 10-1과 같은 내용)을 합니다. 30초 안에 안 꺼지면 백업하지 않고 멈춥니다.
+- **진행 중인 학습·색인·가져오기도 같이 꺼집니다.** [작업] 탭에서 끝났는지 먼저 확인하세요(학습은 체크포인트에서 이어서 재개 가능).
+- 백업이 `문서 수가 … 줄었습니다`로 멈췄고, 일부러 초기화·삭제한 것이 맞다면: `!bash /content/claud/colab/stop.sh --force`
+
+### 14-2. 셀을 하나씩 실행하기 (14-1이 안 될 때)
 
 **새 세션 준비 (다음날용, 순서대로 각각 실행)**
 ```
