@@ -43,7 +43,7 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌�
 | 셀 명령으로 검색·질문·크기 예상 | [9-13](#9-13-셀-명령-모음-검색질문예상결과) |
 | 내보내기·검증·다른 곳으로 가져오기 | [9-14](#9-14-내보내기검증가져오기-export--import) |
 | 휴대폰·브라우저에서 학습·검색·생성 | [9-15](#9-15-이-기기브라우저-기능) |
-| 드라이브·외장하드 백업 | [10장](#10-백업), 코드는 [14-3](#14-3-백업복원-코드-모음-드라이브외장하드) |
+| 드라이브·외장하드 백업 | [10장](#10-백업), 코드는 [14-3](#14-3-백업복원-코드-드라이브외장하드) |
 | 오류가 났을 때 | [12장](#12-문제-해결) |
 
 ---
@@ -313,7 +313,7 @@ else:
 
 ## 5. 다음날 이어서 시작하기
 
-> **가장 쉬운 방법:** [14-1](#14-1-한-셀로-시작--한-셀로-끝내기-권장)의 셀 하나로 아래 과정을 한 번에 합니다. 아래는 셀을 하나씩 실행하는 방법입니다.
+> **가장 쉬운 방법:** [14-1](#14-1-한-셀로-시작--끝내기-권장)의 셀 하나로 아래 과정을 한 번에 합니다. 아래는 셀을 하나씩 실행하는 방법입니다.
 
 새 세션은 `/content`가 비어 있으므로 다음 순서로 다시 준비합니다. **PIN 설정(4-6)은 하지 않습니다.**
 
@@ -967,7 +967,7 @@ print(f"드라이브 백업 갱신 완료 (문서 {new_n:,}개)")
 
 1. **코랩 → 드라이브**: 위 10-2로 `LearnBox/최신`을 갱신합니다.
 2. **드라이브 → 외장하드(PC에서)**:
-   - **Google Drive 데스크톱 앱**을 쓰면 `LearnBox\최신`이 PC에 동기화됩니다(앱 설정에서 이 폴더를 **내 컴퓨터에 파일 저장(미러링)**으로). 동기화가 **끝난 뒤** 아래 한 줄로 외장하드에 복사합니다. 코드는 [14-3](#14-3-백업복원-코드-모음-드라이브외장하드)에 있습니다.
+   - **Google Drive 데스크톱 앱**을 쓰면 `LearnBox\최신`이 PC에 동기화됩니다(앱 설정에서 이 폴더를 **내 컴퓨터에 파일 저장(미러링)**으로). 동기화가 **끝난 뒤** 아래 한 줄로 외장하드에 복사합니다. 코드는 [14-3](#14-3-백업복원-코드-드라이브외장하드)에 있습니다.
    - 앱이 없으면 드라이브 웹에서 `최신` 폴더를 내려받아 외장하드에 덮어씁니다.
    - 한 줄 복사 스크립트(`colab/pc_backup_hdd.py`)는 DB를 검사해 깨졌으면 멈추고, 갱신 전 상태를 `이전_날짜`로 남기고(최근 3개), 바뀐 파일만 복사하고, 복사한 DB를 다시 검사합니다.
 
@@ -1142,49 +1142,43 @@ print(f"백업 갱신 완료 (문서 {new_n:,}개)")
 
 ## 14. 자주 쓰는 셀 모음
 
-### 14-1. 한 셀로 시작 · 한 셀로 끝내기 (권장)
+### 14-1. 한 셀로 시작 · 끝내기 (권장)
 
 **시작 (다음날, 새 세션)**
 ```
 from google.colab import drive
 drive.mount('/content/drive')
-BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌면 이 줄만 고칩니다
+BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치가 바뀌면 이 줄만 고침
 !git clone -q -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud 2>/dev/null || git -C /content/claud pull -q
 !bash /content/claud/colab/start.sh
 ```
-- 서버와 외부 주소는 **백그라운드**로 켜지므로 셀이 끝난 뒤에도 계속 돌고, 다음 셀을 바로 실행할 수 있습니다.
-- 스크립트(`colab/start.sh`)가 하는 일: ① 패키지 설치(코랩에 깔린 `torchao`가 있으면 충돌 방지를 위해 지움, TPU면 `setup_accel`) ② 백업 DB 검사(`ok`가 아니면 멈춤) → 복원 → 복원한 DB 재검사 ③ 체크포인트 위치가 드라이브가 아니면 `LearnBox/ckpt`로 맞춤 ④ 서버 켜고 응답 200까지 기다림 ⑤ cloudflared 설치 ⑥ 외부 주소가 나올 때까지 기다려 출력.
-- 문제가 있으면 `중단: …` 한 줄로 이유를 알려 주고 멈춥니다. 기존 데이터나 백업은 건드리지 않습니다.
-- 같은 세션에서 다시 실행해도 안전합니다. 이미 복원된 DB는 덮어쓰지 않고, 켜져 있는 서버·터널은 그대로 씁니다(주소가 안 나왔을 때 다시 실행).
-- 정밀도·장치를 정하려면 마지막 줄 앞에 환경변수를 붙입니다: `!LEARNBOX_AMP=off bash /content/claud/colab/start.sh` (4-8 참고).
-- Q&A용 API 키를 코랩 보안 비밀로 쓴다면, 이 셀 **전에** 9-9의 키 셀을 실행합니다.
+- 설치 → 백업 검사·복원 → 체크포인트 위치 → 서버 → 외부 주소까지 한 번에 합니다. 마지막에 나온 `https://…trycloudflare.com` 주소를 엽니다.
+- 문제가 있으면 `중단: …`으로 멈추고 데이터는 건드리지 않습니다. 같은 세션에서 다시 실행해도 안전합니다.
+- Q&A용 API 키를 보안 비밀로 쓰면 이 셀 **전에** 9-9의 키 셀을 실행합니다.
 
-**끝내기**
+**끝내기** (학습·색인·가져오기가 모두 끝난 뒤에만, 진행 중인 작업은 같이 꺼집니다)
 ```
 !bash /content/claud/colab/stop.sh
 ```
-- 터널·서버를 끄고, 꺼진 것을 확인한 뒤 10장의 백업(`colab/backup_drive.py`, 10-1과 같은 내용)을 합니다. 30초 안에 안 꺼지면 백업하지 않고 멈춥니다.
-- **진행 중인 학습·색인·가져오기도 같이 꺼집니다.** [작업] 탭에서 끝났는지 먼저 확인하세요(학습은 체크포인트에서 이어서 재개 가능).
-- 백업이 `문서 수가 … 줄었습니다`로 멈췄고, 일부러 초기화·삭제한 것이 맞다면: `!bash /content/claud/colab/stop.sh --force`
+- 일부러 초기화·삭제해서 `문서 수가 … 줄었습니다`로 멈췄을 때만 `!bash /content/claud/colab/stop.sh --force`.
 
 ### 14-2. 셀을 하나씩 실행하기 (14-1이 안 될 때)
 
-**새 세션 준비 (다음날용, 순서대로 각각 실행)**
+**시작**
 ```
 from google.colab import drive
 drive.mount('/content/drive')
 ```
 ```
-BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌면 이 줄만 고칩니다
+BRANCH = "claude/vibe-scraping-ai-engine-din8fn"
 !git clone -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud
 !pip install -q -r /content/claud/requirements.txt -r /content/claud/requirements-train.txt
 !cd /content/claud && python -m learnbox.setup_accel
 ```
-(설치 뒤 `torchao` 오류가 나면 4-4의 해결을 하고 세션을 다시 시작합니다.)
+`torchao` 오류가 나면 4-4의 해결을 하고 세션을 다시 시작합니다. 다음 셀이 `ok`일 때만 복원합니다.
 ```
 !python -c "import sqlite3; c=sqlite3.connect('/content/drive/MyDrive/LearnBox/최신/learnbox.db'); print(c.execute('PRAGMA integrity_check').fetchone()[0]); print('문서', c.execute('SELECT COUNT(*) FROM documents').fetchone()[0])"
 ```
-(`ok`일 때만 다음 셀로 갑니다.)
 ```
 !mkdir -p /content/data
 !cp "/content/drive/MyDrive/LearnBox/최신/learnbox.db" "/content/drive/MyDrive/LearnBox/최신/config.json" /content/data/
@@ -1194,12 +1188,12 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌�
 !mkdir -p /content/data/datasets && cp "/content/drive/MyDrive/LearnBox/최신/datasets/"*.jsonl /content/data/datasets/ 2>/dev/null
 !ls /content/data
 ```
-복원 확인 (DB 검사와 체크포인트 위치):
+복원 확인 (`ok`와 `"dir": "/content/drive/…/ckpt"`가 나와야 합니다. `dir`이 비면 4-7 실행):
 ```
 !python -c "import sqlite3; print(sqlite3.connect('/content/data/learnbox.db').execute('PRAGMA integrity_check').fetchone()[0])"
 !grep -A 4 '"training_checkpoint"' /content/data/config.json | grep '"dir"'
 ```
-(`ok`와 `"dir": "/content/drive/MyDrive/LearnBox/ckpt"`가 나오면 다음으로. `dir`이 비어 있으면 4-7 셀을 실행합니다.)
+서버와 외부 주소:
 ```
 !cd /content/claud && setsid nohup python -m learnbox --data /content/data serve --port 8750 > /content/server.log 2>&1 < /dev/null &
 ```
@@ -1215,29 +1209,25 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌�
 !sleep 15 && grep -o "https://[a-z0-9.-]*trycloudflare.com" /content/tunnel.log | head -1
 ```
 
-**끝낼 때 (각각 실행)** — 작업(학습·색인·가져오기)이 모두 끝난 뒤에만
+**끝낼 때** (작업이 모두 끝난 뒤에만, 각각 실행. `backup_drive.py`는 10-1 셀로 먼저 만듭니다)
 ```
 !pkill cloudflared
 !pkill -f "[l]earnbox --data"
 !sleep 5 && ps aux | grep "[l]earnbox" | head -3
 ```
-(아무 줄도 나오지 않으면 다음으로. `backup_drive.py`는 10-1의 셀로 만든 파일입니다. 새 세션이면 10-1 셀을 먼저 실행하세요.)
 ```
 !python /content/backup_drive.py
 !cat "/content/drive/MyDrive/LearnBox/최신/백업시각.txt"
 ```
-외장하드에 보관하려면 [10-4](#10-4-외장하드에도-보관하기)의 2단계(드라이브 → 외장하드)를 PC에서 합니다.
 
-### 14-3. 백업·복원 코드 모음 (드라이브·외장하드)
+### 14-3. 백업·복원 코드 (드라이브·외장하드)
 
-**① 코랩 → 드라이브 백업** (끝낼 때, 서버를 끄고 백업까지 한 번에)
+**① 코랩 → 드라이브** (14-1의 끝내기와 같음)
 ```
 !bash /content/claud/colab/stop.sh
 ```
-- 학습·색인·가져오기가 끝났는지 먼저 확인하세요. 같이 꺼집니다.
-- 문서 수가 크게 줄어 `중단`이 나왔고 일부러 초기화·삭제한 것이 맞을 때만: `!bash /content/claud/colab/stop.sh --force`
 
-**② 드라이브 백업이 멀쩡한지 확인** (코랩, 서버가 꺼진 상태)
+**② 드라이브 백업 확인** (코랩, 서버를 끈 상태)
 ```
 %%writefile /content/check_backup.py
 import sqlite3, os
@@ -1259,26 +1249,19 @@ for name in sorted(x for x in os.listdir(d) if x == "최신" or x.startswith("�
 ```
 !python /content/check_backup.py
 ```
-`ok`와 문서 수, 백업 시각이 나오면 정상입니다.
 
-**③ 드라이브 → 외장하드 백업** (PC, LearnBox 폴더에서)
-
-Google Drive 앱의 동기화가 끝난 뒤, 명령 프롬프트에서(드라이브 문자는 PC에 맞게 바꿉니다):
+**③ 드라이브 → 외장하드** (PC, Drive 앱 동기화가 끝난 뒤. 드라이브 문자는 PC에 맞게)
 ```
 python colab\pc_backup_hdd.py "G:\내 드라이브\LearnBox\최신" "E:\LearnBox_backup"
 ```
-- 외장하드에는 `E:\LearnBox_backup\최신`(현재 상태)과 `E:\LearnBox_backup\이전_날짜`(최근 3개)가 만들어집니다.
-- 끝에 `외장하드 백업 완료 … 검사 ok`가 나와야 합니다. `중단`이 나오면 이유가 한 줄로 나오고 **외장하드의 기존 백업은 그대로** 입니다.
-- `중단: 문서 수가 … 줄었습니다`는 드라이브 쪽이 비었거나 초기화된 경우입니다. 일부러 초기화했다면 끝에 `--force`를 붙입니다.
-- 학습 중이던 체크포인트까지 보관하려면 `--ckpt "G:\내 드라이브\LearnBox\ckpt"`를 붙입니다(`E:\LearnBox_backup\ckpt`로 복사).
-- 이 파일은 저장소의 `colab\pc_backup_hdd.py`입니다. PC에 LearnBox 폴더가 없으면 저장소에서 받아 쓰세요.
+- `외장하드 백업 완료 … 검사 ok`가 나와야 합니다. `중단`이면 외장하드의 기존 백업은 그대로입니다.
+- 일부러 초기화했을 때만 `--force`, 학습 중 체크포인트도 보관하려면 `--ckpt "G:\내 드라이브\LearnBox\ckpt"`를 붙입니다.
 
-**④ 외장하드 백업 확인** (PC)
+**④ 외장하드 확인** (PC)
 ```
 python -c "import sqlite3; c=sqlite3.connect(r'E:\LearnBox_backup\최신\learnbox.db'); print(c.execute('PRAGMA integrity_check').fetchone()[0], c.execute('SELECT COUNT(*) FROM documents').fetchone()[0])"
 ```
 
 **⑤ 외장하드에서 되살리기**
-1. 외장하드의 `E:\LearnBox_backup\최신` 폴더를 드라이브 `내 드라이브/LearnBox/` 안에 `최신`이라는 이름으로 올립니다(올리기가 100% 끝날 때까지).
-2. 코랩에서 [14-1](#14-1-한-셀로-시작--한-셀로-끝내기-권장)의 시작 셀을 실행합니다. 백업 DB를 검사한 뒤 복원하고 서버를 켭니다.
-3. 잘못된 상태로 백업했다면 `이전_날짜` 폴더의 이름을 `최신`으로 바꿔 올리면 그 시점으로 돌아갑니다.
+1. 외장하드의 `최신` 폴더를 드라이브 `LearnBox/` 안에 `최신` 이름으로 올립니다(100%까지).
+2. 코랩에서 14-1의 시작 셀을 실행합니다. 이전 시점으로 돌아가려면 `이전_날짜` 폴더 이름을 `최신`으로 바꿔 올립니다.
