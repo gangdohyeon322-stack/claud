@@ -43,7 +43,7 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌�
 | 셀 명령으로 검색·질문·크기 예상 | [9-13](#9-13-셀-명령-모음-검색질문예상결과) |
 | 내보내기·검증·다른 곳으로 가져오기 | [9-14](#9-14-내보내기검증가져오기-export--import) |
 | 휴대폰·브라우저에서 학습·검색·생성 | [9-15](#9-15-이-기기브라우저-기능) |
-| 드라이브·외장하드 백업 | [10장](#10-백업) |
+| 드라이브·외장하드 백업 | [10장](#10-백업), 코드는 [14-3](#14-3-백업복원-코드-모음-드라이브외장하드) |
 | 오류가 났을 때 | [12장](#12-문제-해결) |
 
 ---
@@ -967,9 +967,9 @@ print(f"드라이브 백업 갱신 완료 (문서 {new_n:,}개)")
 
 1. **코랩 → 드라이브**: 위 10-2로 `LearnBox/최신`을 갱신합니다.
 2. **드라이브 → 외장하드(PC에서)**:
-   - **Google Drive 데스크톱 앱**을 쓰면 `LearnBox\최신`이 PC에 동기화됩니다. 동기화된 폴더를 외장하드로 복사해 덮어쓰세요.
+   - **Google Drive 데스크톱 앱**을 쓰면 `LearnBox\최신`이 PC에 동기화됩니다(앱 설정에서 이 폴더를 **내 컴퓨터에 파일 저장(미러링)**으로). 동기화가 **끝난 뒤** 아래 한 줄로 외장하드에 복사합니다. 코드는 [14-3](#14-3-백업복원-코드-모음-드라이브외장하드)에 있습니다.
    - 앱이 없으면 드라이브 웹에서 `최신` 폴더를 내려받아 외장하드에 덮어씁니다.
-   - 덮어쓰기 전에 외장하드의 기존 `최신`을 다른 이름으로 한 번 남겨 두면 실수에 대비할 수 있습니다.
+   - 한 줄 복사 스크립트(`colab/pc_backup_hdd.py`)는 DB를 검사해 깨졌으면 멈추고, 갱신 전 상태를 `이전_날짜`로 남기고(최근 3개), 바뀐 파일만 복사하고, 복사한 DB를 다시 검사합니다.
 
 **PC에서 LearnBox를 직접 쓰는 경우**
 외장하드(예: `E:`)로 바로 갱신 백업할 수 있습니다. LearnBox 폴더에 `backup.py`를 만들고 아래를 넣습니다(서버를 끈 뒤 실행).
@@ -1227,3 +1227,58 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌�
 !cat "/content/drive/MyDrive/LearnBox/최신/백업시각.txt"
 ```
 외장하드에 보관하려면 [10-4](#10-4-외장하드에도-보관하기)의 2단계(드라이브 → 외장하드)를 PC에서 합니다.
+
+### 14-3. 백업·복원 코드 모음 (드라이브·외장하드)
+
+**① 코랩 → 드라이브 백업** (끝낼 때, 서버를 끄고 백업까지 한 번에)
+```
+!bash /content/claud/colab/stop.sh
+```
+- 학습·색인·가져오기가 끝났는지 먼저 확인하세요. 같이 꺼집니다.
+- 문서 수가 크게 줄어 `중단`이 나왔고 일부러 초기화·삭제한 것이 맞을 때만: `!bash /content/claud/colab/stop.sh --force`
+
+**② 드라이브 백업이 멀쩡한지 확인** (코랩, 서버가 꺼진 상태)
+```
+%%writefile /content/check_backup.py
+import sqlite3, os
+d = "/content/drive/MyDrive/LearnBox"
+for name in sorted(x for x in os.listdir(d) if x == "최신" or x.startswith("이전_")):
+    p = os.path.join(d, name, "learnbox.db")
+    if not os.path.exists(p):
+        print(name, "-> learnbox.db 없음"); continue
+    try:
+        c = sqlite3.connect(p)
+        r = c.execute("PRAGMA integrity_check").fetchone()[0]
+        n = c.execute("SELECT COUNT(*) FROM documents").fetchone()[0] if r == "ok" else "-"
+        stamp = os.path.join(d, name, "백업시각.txt")
+        t = open(stamp, encoding="utf-8").read().strip() if os.path.exists(stamp) else "-"
+        print(name, "->", r[:40], "| 문서", n, "|", t)
+    except sqlite3.Error as e:
+        print(name, "-> 오류:", e)
+```
+```
+!python /content/check_backup.py
+```
+`ok`와 문서 수, 백업 시각이 나오면 정상입니다.
+
+**③ 드라이브 → 외장하드 백업** (PC, LearnBox 폴더에서)
+
+Google Drive 앱의 동기화가 끝난 뒤, 명령 프롬프트에서(드라이브 문자는 PC에 맞게 바꿉니다):
+```
+python colab\pc_backup_hdd.py "G:\내 드라이브\LearnBox\최신" "E:\LearnBox_backup"
+```
+- 외장하드에는 `E:\LearnBox_backup\최신`(현재 상태)과 `E:\LearnBox_backup\이전_날짜`(최근 3개)가 만들어집니다.
+- 끝에 `외장하드 백업 완료 … 검사 ok`가 나와야 합니다. `중단`이 나오면 이유가 한 줄로 나오고 **외장하드의 기존 백업은 그대로** 입니다.
+- `중단: 문서 수가 … 줄었습니다`는 드라이브 쪽이 비었거나 초기화된 경우입니다. 일부러 초기화했다면 끝에 `--force`를 붙입니다.
+- 학습 중이던 체크포인트까지 보관하려면 `--ckpt "G:\내 드라이브\LearnBox\ckpt"`를 붙입니다(`E:\LearnBox_backup\ckpt`로 복사).
+- 이 파일은 저장소의 `colab\pc_backup_hdd.py`입니다. PC에 LearnBox 폴더가 없으면 저장소에서 받아 쓰세요.
+
+**④ 외장하드 백업 확인** (PC)
+```
+python -c "import sqlite3; c=sqlite3.connect(r'E:\LearnBox_backup\최신\learnbox.db'); print(c.execute('PRAGMA integrity_check').fetchone()[0], c.execute('SELECT COUNT(*) FROM documents').fetchone()[0])"
+```
+
+**⑤ 외장하드에서 되살리기**
+1. 외장하드의 `E:\LearnBox_backup\최신` 폴더를 드라이브 `내 드라이브/LearnBox/` 안에 `최신`이라는 이름으로 올립니다(올리기가 100% 끝날 때까지).
+2. 코랩에서 [14-1](#14-1-한-셀로-시작--한-셀로-끝내기-권장)의 시작 셀을 실행합니다. 백업 DB를 검사한 뒤 복원하고 서버를 켭니다.
+3. 잘못된 상태로 백업했다면 `이전_날짜` 폴더의 이름을 `최신`으로 바꿔 올리면 그 시점으로 돌아갑니다.
