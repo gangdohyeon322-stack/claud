@@ -38,6 +38,11 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌�
 | 챗봇과 대화 | [9-8](#9-8-챗봇과-대화하기-lora) |
 | Q&A 데이터·API 키 | [9-9](#9-9-qa-학습-데이터와-api-키) |
 | 중복 문장 제거·정제 | [9-10](#9-10-자료-정제-중복-제거) |
+| 자율 학습(스스로 수집·학습) | [9-11](#9-11-자율-학습) |
+| 예약 수집, 수집 허용 시간 | [9-12](#9-12-예약-수집과-수집-허용-시간) |
+| 셀 명령으로 검색·질문·크기 예상 | [9-13](#9-13-셀-명령-모음-검색질문예상결과) |
+| 내보내기·검증·다른 곳으로 가져오기 | [9-14](#9-14-내보내기검증가져오기-export--import) |
+| 휴대폰·브라우저에서 학습·검색·생성 | [9-15](#9-15-이-기기브라우저-기능) |
 | 드라이브·외장하드 백업 | [10장](#10-백업) |
 | 오류가 났을 때 | [12장](#12-문제-해결) |
 
@@ -334,6 +339,7 @@ else:
 !cp "/content/drive/MyDrive/LearnBox/최신/learnbox.db" "/content/drive/MyDrive/LearnBox/최신/config.json" /content/data/
 !cp -r "/content/drive/MyDrive/LearnBox/최신/models" /content/data/ 2>/dev/null
 !cp -r "/content/drive/MyDrive/LearnBox/최신/files" /content/data/ 2>/dev/null
+!cp -r "/content/drive/MyDrive/LearnBox/최신/results" /content/data/ 2>/dev/null
 !mkdir -p /content/data/datasets && cp "/content/drive/MyDrive/LearnBox/최신/datasets/"*.jsonl /content/data/datasets/ 2>/dev/null
 !ls /content/data
 ```
@@ -357,13 +363,13 @@ else:
 
 | 탭 | 할 수 있는 일 |
 |---|---|
-| 검색 | 자료 검색, 질문하기(검색만·소형 AI·LoRA·온라인·온보드) |
+| 검색 | 자료 검색, 질문하기(검색만·소형 AI·LoRA·온라인·온보드), 이 기기에 저장(오프라인 검색 사본) |
 | 대화 | 챗봇과 여러 번 주고받는 대화(LoRA), 챗봇 이름·말투 설정(관리자), 학습 자료 참고 켜기/끄기 |
-| 자료 | 링크 수집, 실시간 검색 수집, 파일 올리기, 예약 목록, 문서 삭제(관리자) |
-| 학습 | 자율 학습, 소형 AI 학습, LoRA 학습, 의미 검색 색인, Q&A·대화 학습 데이터 만들기, 이 기기에서 학습 |
-| 모델 | 학습한 모델 보기, 이 기기로 받기, 생성 시험 |
+| 자료 | 링크 수집, 실시간 검색 수집, 파일 올리기, 가져온 파일 목록, 예약 수집 목록, 문서 삭제(관리자) |
+| 학습 | 학습 기기 확인, 자율 학습, 소형 AI 학습, LoRA 학습, 의미 검색 색인, Q&A·대화 학습 데이터 만들기, 학습 결과 파일, 이 기기에서 학습(브라우저) |
+| 모델 | 학습한 모델 보기, 이 기기로 받기, 이 기기에서 생성(온보드) |
 | 작업 | 진행 상황, **일시정지 · 재개 · 지금까지 저장하고 끝내기 · 취소 · 이어서 재개** |
-| 관리 | 설정(수집 허용 시간, 검색 제공자, 학습 중간 저장 위치 등), 내보내기, 감사 기록 |
+| 관리 | 설정(수집 허용 시간, 검색 제공자, 온라인 모델·API 키, 학습 중간 저장 위치 등), 외장 저장장치로 내보내기, 감사 기록 |
 
 ---
 
@@ -743,6 +749,76 @@ print(f"전체 {total:,}문장 / 남김 {kept:,} / 제거 {drop:,}")
 - 결과 파일은 `split -l 100000 -d`로 나눠 [9-3](#9-3-파일-가져오기)처럼 가져옵니다.
 - 이미 LearnBox에 가져온 자료의 중복을 보려면 서버를 끈 뒤 `documents`의 `content_hash`가 같은 문서를 세어 봅니다(문서가 겹치면 [자료] 탭에서 관리자가 삭제). 문장 단위 중복은 정리한 파일을 새로 가져와야 반영됩니다.
 
+### 9-11. 자율 학습
+
+허용된 시간대에 조금씩 스스로 자료를 수집하고, 새 자료가 모이면 이어서 학습합니다. 끝낼 때 **학습 종료**를 누르면 마지막 학습 뒤 배운 내용(문서·검색 색인·모델·보고서)을 `results/`에 파일로 만듭니다.
+
+웹: [학습] 탭 → **자율 학습**(관리자) → 학습 대상(소형 AI, LoRA, 의미 검색 색인, Q&A 데이터)·크기·주기를 고르고 **자율 학습 시작** → 끝낼 때 **학습 종료** → [학습] 탭 아래 **학습 결과 파일**에서 확인.
+
+- **서버가 켜져 있는 동안에만** 돕니다. 코랩 세션이 끊기면 멈추므로, 오래 돌리려면 중간중간 [10장](#10-백업) 백업을 하세요.
+- **TPU 런타임에서는 학습 대상 중 의미 검색 색인이 CPU로 돕니다**(TPU는 소형 AI·LoRA 학습에만 씁니다). 학습 장치는 폼에서 고를 수 있고 '자동'이면 런타임에 맞춥니다.
+- 끝내기 전에 코랩을 닫으면 결과 파일이 만들어지지 않습니다. 반드시 **학습 종료**를 누르고 완료될 때까지 기다린 뒤 백업하세요.
+- 결과 파일은 `/content/data/results`에 만들어지고 백업에 포함됩니다. 학습 종료 때 결과를 다른 폴더(예: 드라이브 `/content/drive/MyDrive/LearnBox_results`)로 복사하려면 [관리] 탭 → 설정 → **자율 학습 기본값 → 학습 종료 시 결과 복사 위치**에 적습니다(비우면 복사 안 함).
+
+셀 명령(서버를 끈 상태에서, 한 창에서 직접 돌리기):
+```
+!cd /content/claud && python -m learnbox --data /content/data autolearn status
+!cd /content/claud && python -m learnbox --data /content/data results
+```
+- `autolearn status`는 지금 단계와 다음 수집·학습 시각을, `results`는 만들어진 결과 파일 목록을 보여 줍니다.
+- 셀에서 `autolearn run`으로 직접 돌릴 수도 있지만 서버와 동시에 쓰면 안 되고 셀이 길게 묶이므로, 코랩에서는 웹 화면 쓰기를 권합니다.
+
+### 9-12. 예약 수집과 수집 허용 시간
+
+- **예약 수집 목록**: [자료] 탭 → 종류(검색어 또는 링크)와 내용을 넣고 **추가**합니다(목록에서 지울 수 있습니다). **자동 수집은 기본으로 꺼져 있습니다.** [관리] 탭 → 설정에서 **예약 목록 자동 수집**을 켜고 간격(기본 60분)을 정하면, 서버가 켜져 있는 동안 허용 시간에 목록을 하나씩 조금씩 수집합니다(학습은 하지 않음). 자율 학습 중에는 자율 학습이 같은 일을 하므로 이 수집기는 쉽니다.
+- **수집 허용 시간**: [관리] 탭 → 설정에서 요일·시간대와 시간대(기본 `Asia/Seoul`, 매일 00:00~24:00)를 정합니다. 허용 시간 밖에서는 수집 명령이 `수집 허용 시간이 아닙니다`로 멈춥니다. 코랩은 UTC가 아니라 설정의 시간대로 판단합니다.
+- 수집은 robots.txt를 지킵니다([13장](#13-보안과-주의-사항)). 허용 도메인을 정하면 그 도메인만 수집합니다(비우면 모두 허용, 차단 목록은 항상 적용).
+
+### 9-13. 셀 명령 모음 (검색·질문·예상·결과)
+
+웹 화면 없이 셀에서 바로 확인할 때 씁니다(안전하게 **서버를 끈 상태**에서 실행하세요).
+```
+!cd /content/claud && python -m learnbox --data /content/data search "고구려 수도" --limit 5
+!cd /content/claud && python -m learnbox --data /content/data ask "고구려 수도는 어디였어?" --engine search
+!cd /content/claud && python -m learnbox --data /content/data estimate --kind tiny --preset base
+```
+- `search`: 키워드·의미 검색. `--mode keyword|semantic|hybrid`(기본 hybrid, 의미 검색 색인이 없으면 키워드로 찾습니다), `--sources link,search,file`.
+- `ask`: `--engine search`(자료 그대로)·`tiny`·`lora`·`online`. `tiny`·`lora`는 `--model-id 번호`를 주면 그 모델로, 생략하면 가장 최근 모델로 답합니다(번호는 `models`로 확인, 9-6). `online`은 API 키가 필요합니다(9-9).
+- `estimate`: 소형 AI 크기(`--preset`)나 LoRA(`--kind lora --base-model …`)의 파라미터 수, 파일 크기, 학습 메모리를 미리 계산합니다. 학습을 돌리기 전에 T4 16GB에 들어가는지 볼 때 씁니다.
+- Q&A 학습 데이터는 셀에서도 만듭니다(온라인 모델 사용, 요금): `!cd /content/claud && python -m learnbox --data /content/data build-qa --limit-chunks 50 --per-chunk 2`
+
+### 9-14. 내보내기·검증·가져오기 (export · import)
+
+[10장 백업](#10-백업)과 다른 기능입니다. 백업은 LearnBox를 통째로 되살리는 용도, 내보내기는 **자료·모델·학습 말뭉치를 체크섬(manifest.json)과 함께 한 폴더로 묶어 다른 곳에 옮기는 용도**입니다.
+
+웹: [관리] 탭 → **외장 저장장치로 내보내기** → 저장 위치를 입력 → 포함할 것(자료·인덱스, 모델, 학습 말뭉치) 선택. 코랩에서는 저장 위치를 드라이브 폴더로 씁니다(예: `/content/drive/MyDrive/LearnBox_export`, 데이터 폴더 `/content/data` 안은 안 됩니다).
+
+셀 명령:
+```
+!mkdir -p /content/drive/MyDrive/LearnBox_export
+!cd /content/claud && python -m learnbox --data /content/data export /content/drive/MyDrive/LearnBox_export --include database models datasets --admin-pin 관리자PIN
+```
+- 결과는 `LearnBox-export-날짜-시각` 폴더입니다. `--admin-pin`을 쓰면 셀에 PIN이 남으니 웹 화면 내보내기를 권하고, 셀로 했다면 실행 뒤 그 셀의 PIN을 지우세요.
+- 포함 항목을 줄이려면 `--include`에 원하는 것만 적습니다(`database models datasets` 중).
+- **내보내기에는 `config.json`(PIN)이 들어가지 않습니다.** 설정과 PIN까지 되살리려면 백업(10장)을 쓰세요.
+
+내보낸 폴더 검사와 다른 LearnBox로 가져오기:
+```
+!cd /content/claud && python -m learnbox --data /content/data verify "/content/drive/MyDrive/LearnBox_export/LearnBox-export-날짜-시각"
+!cd /content/claud && python -m learnbox --data /content/data import "/content/drive/MyDrive/LearnBox_export/LearnBox-export-날짜-시각"
+```
+- `verify`는 모든 파일의 체크섬이 맞는지 보고, `import`는 검사에 통과한 폴더만 가져옵니다.
+- 가져오기는 **문서를 합치고**(이미 있는 문서는 건너뜀) 모델·말뭉치 폴더는 이름이 겹치지 않는 것만 복사합니다. 의미 검색 색인은 가져오지 않으므로 [9-4](#9-4-의미-검색-색인-뜻이-비슷한-글-찾기)를 다시 실행하세요.
+- 가져오기 전에 현재 `learnbox.db`를 [10장](#10-백업)으로 백업해 두세요. 서버를 끈 상태에서 하세요.
+
+### 9-15. 이 기기(브라우저) 기능
+
+코랩이 아니라 **보고 있는 PC·휴대폰 브라우저 안에서** 도는 기능입니다. 코랩 GPU·TPU를 쓰지 않습니다.
+- **오프라인 검색 사본**: [검색] 탭 → **이 기기에 저장** → 크기(자동·작게·보통·크게)를 고르고 **사본 받기 / 갱신**. 인터넷 없이 검색할 수 있습니다.
+- **이 기기에서 학습(온디바이스)**: [학습] 탭 → 브라우저 안에서 아주 작은 글자 단위 모델을 직접 학습합니다. 느리고 학습 중에는 화면을 켜 둬야 합니다(코랩 학습이 아닙니다). 누구나 쓸 수 있습니다.
+- **이 기기에서 생성(온보드)**: [모델] 탭 → 소형 AI 모델의 **이 기기로 받기** 후 시작 문장을 넣어 생성합니다(9-7).
+- 이 기능들의 결과는 브라우저에 저장되므로 코랩 백업에 들어가지 않습니다.
+
 ---
 
 ## 10. 백업
@@ -830,7 +906,7 @@ def sync_file(src, dst):
         shutil.copy2(src, dst)
 
 sync_file(os.path.join(data, "config.json"), os.path.join(dst_root, "config.json"))
-for sub in ("models", "files"):
+for sub in ("models", "files", "results"):
     src_dir = os.path.join(data, sub)
     if not os.path.isdir(src_dir):
         continue
@@ -875,10 +951,10 @@ print(f"드라이브 백업 갱신 완료 (문서 {new_n:,}개)")
 - `드라이브 백업 갱신 완료 (문서 N개)`가 나와야 합니다. `백업 검사 실패`가 나오면 DB가 이미 손상된 것이니 [12장](#12-문제-해결)을 보세요.
 - `중단: …learnbox.db가 없거나 읽을 수 없습니다`: 새 세션에서 복원(5장)을 안 하고 백업한 경우입니다. 복원부터 하세요.
 - `중단: 문서 수가 … 절반 넘게 줄었습니다`: 복원을 빠뜨렸거나 자료가 지워진 경우입니다. LearnBox를 **일부러 초기화했거나 문서를 지운 것이 맞을 때만** `!python /content/backup_drive.py --force`로 백업합니다.
-- 백업에 들어가는 것: `learnbox.db`(자료·작업 기록·의미 검색 색인), `config.json`(설정과 PIN 해시), `models/`(학습한 모델), `files/`(가져온 원본 파일), `datasets/`(Q&A·대화 학습 데이터 `qa.jsonl`, `chat.jsonl`).
+- 백업에 들어가는 것: `learnbox.db`(자료·작업 기록·의미 검색 색인), `config.json`(설정과 PIN 해시), `models/`(학습한 모델), `files/`(가져온 원본 파일), `datasets/`(Q&A·대화 학습 데이터 `qa.jsonl`, `chat.jsonl`), `results/`(자율 학습을 끝냈을 때 만든 결과 파일, 9-11).
 - 체크포인트는 백업에 들어가지 않습니다. 4-7 설정으로 드라이브(`LearnBox/ckpt`)에 바로 저장되게 해 두세요. 설정이 안 되어 있으면 백업 때 `경고:`가 나옵니다.
 - 학습이나 색인이 **끝난 뒤** 백업해야 결과가 모두 들어갑니다.
-- 드라이브 공간이 DB와 모델 크기만큼 남아 있어야 합니다.
+- 드라이브 공간이 DB·모델·결과 파일 크기만큼 남아 있어야 합니다(`results/`는 자율 학습을 쓰면 커질 수 있습니다).
 - 날짜별 이전 세트(`이전_2026-11-30` 등)는 모델까지 복사하므로 드라이브 공간을 그만큼 더 씁니다. 공간이 부족하면 스크립트의 `KEEP_PREV`를 1로 줄이거나 0으로 끕니다. 날짜는 한국 시간 기준이고 그날 처음 백업할 때만 만들어지므로, 같은 날 잘못된 상태로 두 번 백업하면 그날 첫 백업 전 상태(`이전_오늘날짜`)로만 돌아갈 수 있습니다.
 
 ### 10-3. 복원
@@ -941,7 +1017,7 @@ def sync_file(src, dst):
                                 or os.path.getmtime(src) > os.path.getmtime(dst)):
         shutil.copy2(src, dst)
 sync_file(os.path.join("data", "config.json"), os.path.join(dst_root, "config.json"))
-for sub in ("models", "files"):
+for sub in ("models", "files", "results"):
     sd = os.path.join("data", sub)
     if os.path.isdir(sd):
         for root, _, files in os.walk(sd):
@@ -1114,6 +1190,7 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌�
 !cp "/content/drive/MyDrive/LearnBox/최신/learnbox.db" "/content/drive/MyDrive/LearnBox/최신/config.json" /content/data/
 !cp -r "/content/drive/MyDrive/LearnBox/최신/models" /content/data/ 2>/dev/null
 !cp -r "/content/drive/MyDrive/LearnBox/최신/files" /content/data/ 2>/dev/null
+!cp -r "/content/drive/MyDrive/LearnBox/최신/results" /content/data/ 2>/dev/null
 !mkdir -p /content/data/datasets && cp "/content/drive/MyDrive/LearnBox/최신/datasets/"*.jsonl /content/data/datasets/ 2>/dev/null
 !ls /content/data
 ```

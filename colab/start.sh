@@ -58,6 +58,7 @@ else
   [ -f "$BK/config.json" ] && cp "$BK/config.json" "$DATA/"
   [ -d "$BK/models" ] && cp -r "$BK/models" "$DATA/"
   [ -d "$BK/files" ] && cp -r "$BK/files" "$DATA/"
+  [ -d "$BK/results" ] && cp -r "$BK/results" "$DATA/"
   cp "$BK/datasets/"*.jsonl "$DATA/datasets/" 2>/dev/null
   read -r R2 _ <<<"$(dbcheck "$DATA/learnbox.db")"
   [ "$R2" = "ok" ] || stop "복원한 DB 검사 실패($R2). 다시 실행해 보세요."

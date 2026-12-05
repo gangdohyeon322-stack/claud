@@ -70,7 +70,7 @@ def sync_file(src, dst):
         shutil.copy2(src, dst)
 
 sync_file(os.path.join(data, "config.json"), os.path.join(dst_root, "config.json"))
-for sub in ("models", "files"):
+for sub in ("models", "files", "results"):
     src_dir = os.path.join(data, sub)
     if not os.path.isdir(src_dir):
         continue
