@@ -4,12 +4,16 @@
 사용 (PC, LearnBox 폴더에서):
   python colab/pc_backup_hdd.py "G:\\내 드라이브\\LearnBox\\최신" "E:\\LearnBox_backup"
   python colab/pc_backup_hdd.py <드라이브 최신 폴더> <외장하드 폴더> [--force] [--ckpt <드라이브 ckpt 폴더>]
+                                [--clean-drive] [--dry-run]
 
 하는 일
   1. 드라이브 쪽 learnbox.db를 검사(무결성·문서 수). 깨졌거나 없으면 멈춤(외장하드 백업은 그대로).
   2. 외장하드 문서 수보다 절반 넘게 줄었으면 멈춤(--force로 강제).
   3. 하루 한 번 갱신 전 최신을 이전_날짜로 보관(최근 3개), 최신은 바뀐 파일만 복사.
   4. 복사한 learnbox.db를 다시 검사하고 백업시각을 남김.
+5. --clean-drive: 위 검사가 모두 통과한 뒤에만, 드라이브의 "이전_날짜" 폴더들을 지워 드라이브 공간을 비움.
+   드라이브의 "최신"(다음 코랩 세션이 복원에 쓰는 것)과 ckpt는 지우지 않음.
+   --dry-run을 같이 주면 무엇을 지울지만 보여 주고 아무것도 지우지 않음.
 Google Drive 앱의 동기화가 끝난 뒤, 코랩에서 서버를 끄고 백업한 뒤에 실행하세요.
 """
 import datetime
@@ -44,9 +48,43 @@ def sync_file(src, dst):
     return False
 
 
+def folder_size(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def clean_drive(drive_base, dry_run):
+    """드라이브의 이전_날짜 폴더만 지운다 (최신·ckpt는 건드리지 않음). 반환: 지운(또는 지울) 개수."""
+    names = sorted(d for d in os.listdir(drive_base)
+                   if d.startswith("이전_") and os.path.isdir(os.path.join(drive_base, d)))
+    if not names:
+        print("드라이브에 지울 이전_날짜 폴더가 없습니다.")
+        return 0
+    total = 0
+    for d in names:
+        path = os.path.join(drive_base, d)
+        size = folder_size(path)
+        total += size
+        if dry_run:
+            print(f"[미리보기] 지울 폴더: {path} ({size / 1024 ** 3:.2f}GB)")
+        else:
+            shutil.rmtree(path)
+            print(f"드라이브에서 삭제: {path} ({size / 1024 ** 3:.2f}GB)")
+    print(("[미리보기] 지우면 " if dry_run else "비운 공간 ") + f"약 {total / 1024 ** 3:.2f}GB (구글 드라이브 휴지통을 비워야 용량에 반영될 수 있음)")
+    return len(names)
+
+
 def main(argv):
     args = [a for a in argv if not a.startswith("--")]
     force = "--force" in argv
+    clean = "--clean-drive" in argv
+    dry_run = "--dry-run" in argv
     ckpt = None
     if "--ckpt" in argv:
         i = argv.index("--ckpt")
@@ -131,6 +169,16 @@ def main(argv):
         print(f"경고: 외장하드의 DB 최종 검사 이상({r3}). 외장하드 상태를 확인하세요.")
         return 1
     print(f"외장하드 백업 완료: {dst_root} (문서 {n3:,}개, 검사 ok)")
+
+    # 8) 드라이브 정리 (검사를 모두 통과한 뒤에만)
+    if clean:
+        print("\n--- 드라이브 정리 (최신·ckpt는 남기고 이전_날짜만) ---")
+        if os.path.basename(os.path.abspath(src_root)) != "최신":
+            print("건너뜀: 드라이브 폴더 이름이 '최신'이 아니라서 안전을 위해 아무것도 지우지 않습니다.")
+        else:
+            clean_drive(os.path.dirname(os.path.abspath(src_root)), dry_run)
+    elif dry_run:
+        print("(--dry-run은 --clean-drive와 함께 쓸 때만 의미가 있습니다)")
     return 0
 
 

@@ -1240,6 +1240,18 @@ python colab\pc_backup_hdd.py "G:\내 드라이브\LearnBox\최신" "E:\LearnBox
 ```
 python colab\pc_backup_hdd.py "G:\내 드라이브\LearnBox\최신" "E:\LearnBox_backup" --ckpt "G:\내 드라이브\LearnBox\ckpt"
 ```
+드라이브 공간 비우기 — 외장하드 복사·검사가 모두 통과한 뒤에만 드라이브의 `이전_날짜` 폴더를 지웁니다 (PC). 먼저 미리보기:
+```
+python colab\pc_backup_hdd.py "G:\내 드라이브\LearnBox\최신" "E:\LearnBox_backup" --clean-drive --dry-run
+```
+미리보기가 맞으면 `--dry-run`을 빼고 실제로:
+```
+python colab\pc_backup_hdd.py "G:\내 드라이브\LearnBox\최신" "E:\LearnBox_backup" --clean-drive
+```
+- 드라이브의 `최신`(다음 코랩 세션이 복원에 씀)과 `ckpt`는 지우지 않습니다. 폴더 이름이 `최신`이 아니면 아무것도 지우지 않습니다.
+- Drive 앱이 미러링 모드라면 드라이브에서 지운 것이 PC 쪽 드라이브 폴더에서도 사라집니다(외장하드 복사본은 그대로).
+- 용량에 반영되려면 구글 드라이브 웹에서 휴지통을 비워야 할 수 있습니다.
+
 
 외장하드 백업 확인 (PC):
 ```
