@@ -22,7 +22,7 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌�
 !bash /content/claud/colab/stop.sh
 ```
 
-자세한 설명은 [14장](#14-자주-쓰는-셀-모음)에 있습니다. 백업이 없는 처음이라면 2장 → 4장 순서로 하세요.
+자세한 설명은 [14장](#14-자주-쓰는-셀-모음)에 있습니다. 백업이 없는 처음이라면 2장 → [4-0](#4-0-가장-쉬운-방법-셀-하나로-처음-시작) 순서로 하세요.
 
 ## 무엇을 하려면 어디를 보나
 
@@ -135,6 +135,25 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌�
 ---
 
 ## 4. 처음 시작하기
+
+### 4-0. 가장 쉬운 방법: 셀 하나로 처음 시작
+
+2장(드라이브 준비)을 마쳤다면 아래 **한 셀**이 4-1~4-11을 대신합니다. 안 되거나 하나씩 확인하고 싶을 때만 4-1부터 따라 하세요.
+
+`LearnBox/data.zip`이 있으면 그 데이터로, 없으면 아래 PIN으로 빈 상태에서 시작합니다. PIN만 본인 값으로 바꾸세요(따옴표는 지우지 않음).
+```
+from google.colab import drive
+drive.mount('/content/drive')
+import os
+os.environ["LB_USER_PIN"] = "사용자PIN"    # 4자 이상
+os.environ["LB_ADMIN_PIN"] = "관리자PIN"   # 6자 이상, 사용자 PIN과 다르게
+BRANCH = "claude/vibe-scraping-ai-engine-din8fn"
+!git clone -q -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud 2>/dev/null || git -C /content/claud pull -q
+!bash /content/claud/colab/start.sh
+```
+- start.sh가 알아서 고릅니다: ① 드라이브 `LearnBox/최신` 백업이 있으면 복원 → ② 없고 `LearnBox/data.zip`이 있으면 풀기(PC 데이터 올린 경우, 한 겹 들어간 구조도 자동 수정) → ③ 둘 다 없으면 위 PIN으로 빈 상태 시작.
+- PIN은 ③일 때만 쓰입니다. 시작한 뒤 이 셀의 PIN 줄은 지워 두세요(노트북에 PIN이 남지 않게).
+- 끝에 `준비 끝. 브라우저에서 여세요: 주소`가 나오면 성공입니다.
 
 ### 4-1. GPU 확인 (GPU 런타임일 때만)
 
@@ -1142,7 +1161,11 @@ print(f"백업 갱신 완료 (문서 {new_n:,}개)")
 
 ## 14. 자주 쓰는 셀 모음
 
-설명 없이 위에서부터 복사해 붙여 넣는 셀만 모았습니다. 셀 안의 `#` 줄은 주석입니다.
+**초기 세팅(2~4장)을 이미 끝낸 사람이 매일 쓰는 셀**만 모았습니다. 드라이브에 `LearnBox/최신` 백업이 있다는 전제입니다.
+설명 없이 위에서부터 복사해 붙여 넣으세요. 셀 안의 `#` 줄은 주석입니다. 처음이라면 [4-0](#4-0-가장-쉬운-방법-셀-하나로-처음-시작)부터 하세요.
+
+**하루 순서:** ① 14-1 시작 → ② 웹에서 작업(14-4 자료, 14-5 학습) → ③ 14-1 끝내기(백업). 외장하드 보관은 14-3(PC에서).
+
 
 ### 14-1. 한 셀로 시작 · 끝내기 (권장)
 
@@ -1154,21 +1177,6 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"
 !git clone -q -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud 2>/dev/null || git -C /content/claud pull -q
 !bash /content/claud/colab/start.sh
 ```
-
-처음 시작 (백업도 없는 완전 빈 상태): 같은 셀에서 PIN만 정해 줍니다.
-```
-from google.colab import drive
-drive.mount('/content/drive')
-import os
-os.environ["LB_USER_PIN"] = "사용자PIN"    # 4자 이상
-os.environ["LB_ADMIN_PIN"] = "관리자PIN"   # 6자 이상, 사용자 PIN과 다르게
-BRANCH = "claude/vibe-scraping-ai-engine-din8fn"
-!git clone -q -b {BRANCH} https://github.com/gangdohyeon322-stack/claud.git /content/claud 2>/dev/null || git -C /content/claud pull -q
-!bash /content/claud/colab/start.sh
-```
-- start.sh가 알아서 고릅니다: ① 드라이브 `LearnBox/최신` 백업이 있으면 복원 → ② 없고 `LearnBox/data.zip`이 있으면 풀기(PC 데이터 올린 경우, 한 겹 들어간 구조도 자동 수정) → ③ 둘 다 없으면 위 PIN으로 빈 상태 시작.
-- PIN은 ③일 때만 쓰입니다. 시작한 뒤 이 셀의 PIN 줄은 지워 두세요(노트북에 PIN이 남지 않게).
-- 끝에 `준비 끝. 브라우저에서 여세요: 주소`가 나오면 성공입니다.
 
 끝내기 (서버·터널 끄고 백업):
 ```
@@ -1304,6 +1312,11 @@ print(c['ingest'])
 소형 AI (베이스):
 ```
 !cd /content/claud && setsid nohup python -m learnbox --data /content/data train-tiny --preset base --steps 1000 --batch-size 16 --lr 0.0005 --checkpoint-minutes 5 > /content/train.log 2>&1 < /dev/null &
+```
+
+LoRA, TPU (v5e-1, 1.5B 권장. 메모리 부족이면 웹 화면에서 배치 1·문맥 384로):
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-lora --base-model Qwen/Qwen2.5-1.5B-Instruct --max-steps 300 --device tpu --checkpoint-minutes 5 > /content/lora.log 2>&1 < /dev/null &
 ```
 
 LoRA (T4는 1.5B 권장):
