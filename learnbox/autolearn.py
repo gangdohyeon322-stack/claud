@@ -802,12 +802,18 @@ def _device(cfg, conf: dict) -> str:
     return accel.requested_device(conf.get("device"), cfg.get("training_device"))
 
 
-def _threads(conf: dict) -> int | None:
+def _threads(conf: dict, cfg=None) -> int | None:
     try:
         t = int(conf.get("threads") or 0)
     except (TypeError, ValueError):
         t = 0
-    return t if t > 0 else None
+    t = t if t > 0 else 0
+    if cfg is not None:   # 설정 cpu_threads: 더 크면 줄이고, 자동(0)이면 이 값을 쓴다
+        from .config import cpu_thread_limit
+        limit = cpu_thread_limit(cfg)
+        if limit:
+            t = min(t, limit) if t else limit
+    return t or None
 
 
 def run_autolearn_train(app, session_id: int, progress=_noop_progress, check_cancel=_noop_cancel) -> dict:
@@ -881,7 +887,7 @@ def run_autolearn_train(app, session_id: int, progress=_noop_progress, check_can
                                 steps=int(conf.get("steps_per_cycle") or 300),
                                 batch_size=int(conf.get("tiny_batch_size") or 32),
                                 lr=float(conf.get("tiny_lr") or 3e-3),
-                                resume_from=parent["path"] if parent else None, threads=_threads(conf),
+                                resume_from=parent["path"] if parent else None, threads=_threads(conf, cfg),
                                 device=_device(cfg, conf),     # 소형 AI에는 amp를 넘기지 않는다
                                 progress=_sub(progress, lo, hi), check_cancel=check_cancel)
             info = dict(info or {})
@@ -940,7 +946,7 @@ def run_autolearn_train(app, session_id: int, progress=_noop_progress, check_can
                 lr=float(lt.get("lr") or 2e-4), seq_len=int(lt.get("seq_len") or 512),
                 batch_size=int(lt.get("batch_size") or 2), grad_accum=int(lt.get("grad_accum") or 4),
                 lora_r=int(lt.get("lora_r") or 8), lora_alpha=int(lt.get("lora_alpha") or 16), qa_path=qa_path,
-                resume_from=parent["path"] if parent else None, threads=_threads(conf),
+                resume_from=parent["path"] if parent else None, threads=_threads(conf, cfg),
                 device=_device(cfg, conf), amp=accel.requested_amp(None, lt.get("amp")),
                 progress=_sub(progress, lo, hi), check_cancel=check_cancel)
             info = dict(info or {})

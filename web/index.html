@@ -617,6 +617,10 @@
       <label class="inline"><input id="s-emb-enabled" type="checkbox"> 의미 검색(임베딩) 사용</label>
       <label>임베딩 모델 <input id="s-emb-model" autocomplete="off" placeholder="intfloat/multilingual-e5-small"></label>
 
+      <h4>CPU 사용 제한</h4>
+      <label>CPU 최대 스레드 수 <input id="s-cpu-threads" type="number" min="0" max="1024" placeholder="0 = 제한 없음"></label>
+      <p class="muted small">학습과 의미 검색 색인이 쓰는 CPU 스레드의 최대 수입니다. PC의 CPU 사용량이 100%라 다른 일이 느려지면 코어 수의 절반쯤으로 줄이세요. 0이면 제한하지 않습니다(학습은 코어 수 − 1을 씁니다). 다음에 시작하는 작업부터 적용됩니다.</p>
+
       <h4 id="s-ck-title">학습 중간 저장</h4>
       <p class="muted small">PC에서 소형 AI·LoRA를 학습하는 동안 학습 상태를 주기적으로 저장합니다. 전원이 꺼지거나 저장장치 연결이 끊겨도 [작업] 탭에서 마지막 저장 지점부터 이어서 재개할 수 있습니다.</p>
       <label class="inline"><input id="s-ck-enabled" type="checkbox"> 중간 저장 사용</label>

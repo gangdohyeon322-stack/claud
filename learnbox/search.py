@@ -429,11 +429,12 @@ class Embedder:
     RETRY_AFTER_SEC = 300  # 모델 로드 실패 후 다시 시도하기까지 (검색마다 네트워크를 기다리지 않도록)
 
     def __init__(self, model_name: str = DEFAULT_EMBED_MODEL, batch_size: int = 32, max_length: int = 512,
-                 device: str | None = "cpu"):
+                 device: str | None = "cpu", threads: int | None = None):
         self.model_name = model_name or DEFAULT_EMBED_MODEL
         self.batch_size = max(1, int(batch_size or 32))
         self.max_length = max(16, int(max_length or 512))
         self.device = device or "cpu"
+        self.threads = int(threads) if threads and int(threads) > 0 else None   # CPU 스레드 최대 수(None이면 torch 기본)
         self._tok = None
         self._model = None
         self._lock = threading.Lock()
@@ -482,6 +483,8 @@ class Embedder:
         self._load()
         import torch
 
+        if self.threads:
+            torch.set_num_threads(self.threads)
         prefix = ("query: " if is_query else "passage: ") if self.is_e5 else ""
         out: list[list[float]] = []
         for i in range(0, len(texts), self.batch_size):
@@ -530,11 +533,16 @@ def get_embedder(cfg):
     if not embeddings_available():
         return None
     name = ec.get("model") or DEFAULT_EMBED_MODEL
+    from .config import cpu_thread_limit
     key = (name, ec.get("device") or "cpu")
+    limit = cpu_thread_limit(cfg)
     with _EMB_LOCK:
         emb = _EMBEDDERS.get(key)
         if emb is None:
-            emb = _EMBEDDERS[key] = Embedder(name, batch_size=int(ec.get("batch_size") or 32), device=key[1])
+            emb = _EMBEDDERS[key] = Embedder(name, batch_size=int(ec.get("batch_size") or 32), device=key[1],
+                                             threads=limit)
+        else:
+            emb.threads = limit   # 설정이 바뀌었으면 다음 encode부터 적용
         return emb
 
 

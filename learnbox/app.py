@@ -15,7 +15,7 @@ from pathlib import Path
 from . import accel, checkpoint
 from .autolearn import AutoLearner, record_collect
 from .collector import collect_links, collect_search
-from .config import Config, amp_value, device_value
+from .config import Config, amp_value, cpu_thread_limit, device_value
 from .dataset import build_corpus
 from .db import DB
 from .export import export
@@ -567,6 +567,9 @@ class App:
 
     def _threads(self, p: dict) -> int | None:
         t = _int(p.get("threads"), (self.cfg["autolearn"] or {}).get("threads") or 0, "threads", 0, 1024)
+        limit = cpu_thread_limit(self.cfg)   # 설정 cpu_threads: 요청 값이 더 커도 이 값으로 줄이고, 없으면 이 값을 쓴다
+        if limit:
+            t = min(t, limit) if t else limit
         return t or None
 
     def _train_device(self, p: dict) -> str:

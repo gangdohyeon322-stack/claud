@@ -2853,6 +2853,7 @@ async function loadAdmin() {
     const em = s.embeddings || {};
     $("#s-emb-enabled").checked = !!em.enabled;
     $("#s-emb-model").value = em.model || "";
+    setVal("#s-cpu-threads", s.cpu_threads || 0);
     const al = s.autolearn || {};
     $("#s-al-target").value = al.results_export_target || "";
     $("#s-al-outside").checked = !!al.train_outside_window;
@@ -2907,6 +2908,7 @@ $("#save-settings").addEventListener("click", async () => {
     online: { enabled: $("#s-online-enabled").checked, model: $("#s-online-model").value.trim(), api_key: $("#s-online-key").value.trim(),
       effort: $("#s-online-effort").value },
     embeddings: { enabled: $("#s-emb-enabled").checked, model: $("#s-emb-model").value.trim() },
+    cpu_threads: Number($("#s-cpu-threads").value) || 0,
     autolearn: { results_export_target: $("#s-al-target").value.trim(), train_outside_window: $("#s-al-outside").checked,
       max_pages_per_hour: Number($("#s-al-maxhour").value) || 1, formats },
     training_checkpoint: ckpt.value,

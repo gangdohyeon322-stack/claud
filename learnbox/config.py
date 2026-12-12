@@ -53,6 +53,9 @@ DEFAULTS: dict = {
     # 학습 장치: auto | cuda(NVIDIA·AMD ROCm) | tpu | xpu(Intel Arc) | mps(Mac) | cpu.
     # 우선순위: 학습 요청의 device(웹 폼, --device) → 환경변수 LEARNBOX_DEVICE → 이 값 → auto (docs/PRD-tpu-training.md 6.1)
     "training_device": "auto",
+    # CPU 스레드 최대 수 (학습·의미 검색 색인에 적용). 0이면 제한 없음(학습은 PC 코어 수 - 1을 씀).
+    # 학습 요청·자율 학습의 threads 값이 이보다 크면 이 값으로 줄인다.
+    "cpu_threads": 0,
     # 공개 소형 언어모델에 LoRA 추가 학습 (PC)
     "lora_training": {
         "base_model": "Qwen/Qwen2.5-0.5B-Instruct",
@@ -125,6 +128,28 @@ def _merge(base: dict, override: dict) -> dict:
         else:
             out[k] = v
     return out
+
+
+def cpu_threads_value(value, name: str = "cpu_threads") -> int:
+    """CPU 스레드 최대 수 검사 -> 0(제한 없음) 또는 1 이상의 정수. 잘못된 값이면 한국어 ValueError (서버는 400)."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return 0
+    try:
+        n = int(float(value)) if not isinstance(value, bool) else None
+    except (TypeError, ValueError):
+        n = None
+    if n is None or n < 0 or n > 1024:
+        raise ValueError(f"'{name}' 값이 올바르지 않습니다: {value!r} (0 또는 1~1024 사이 정수, 0은 제한 없음)")
+    return n
+
+
+def cpu_thread_limit(cfg) -> int | None:
+    """설정 cpu_threads가 1 이상이면 그 값, 아니면 None(제한 없음). 설정이 깨져 있어도 예외를 내지 않는다."""
+    try:
+        n = int(cfg.get("cpu_threads") or 0)
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return n if n > 0 else None
 
 
 def device_value(value, name: str = "device") -> str:

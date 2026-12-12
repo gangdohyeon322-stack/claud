@@ -494,6 +494,7 @@ python -m learnbox.setup_accel [--check] [--dry-run] [--force] [--backend auto|t
 | `auto_collect` | 꺼짐, 60분 | 예약 목록 자동 수집 |
 | `tiny_training` | preset auto, 1500단계, 배치 32 | 소형 AI 모델 학습 기본값 (크기, 직접 지정 숫자) |
 | `lora_training` | Qwen2.5-0.5B, 200단계, `amp` auto | LoRA 학습 기본값. `amp`는 정밀도: auto · fp16 · off(예전 방식) · fp32 |
+| `cpu_threads` | 0 (제한 없음) | 학습·의미 검색 색인이 쓰는 CPU 스레드 최대 수. PC의 CPU 사용량이 100%일 때 코어 수의 절반쯤으로 줄이세요. [관리] 탭 'CPU 사용 제한'에서 바꾸며, 다음에 시작하는 작업부터 적용됩니다. 학습 요청의 `threads`가 더 크면 이 값으로 줄입니다 |
 | `training_device` | auto | 학습 장치: auto · cuda · tpu · xpu · mps · cpu. 요청의 장치 → `LEARNBOX_DEVICE` → 이 값 순서. 잘못된 값은 저장되지 않음 |
 | `training_checkpoint` | 켜짐, 10분마다, 단계 간격 0, 위치 비어 있음 | PC 학습 중간 저장. 위치를 비우면 `data/checkpoints`. 외장 HDD에서 학습하면 내장 드라이브 경로 권장 |
 | `online` | 켜짐, claude-opus-5-5 | 온라인 모델 (위 표 참고) |

@@ -631,6 +631,9 @@ def make_handler(app: App, sessions: Sessions):
         if "training_checkpoint" in body:
             body["training_checkpoint"] = checkpoint_settings(body["training_checkpoint"])
         # 학습 장치·LoRA 정밀도: 정식 이름으로 저장, 잘못된 값은 저장 전에 400 (PRD 6.1, 6.4)
+        if "cpu_threads" in body:
+            from .config import cpu_threads_value
+            body["cpu_threads"] = cpu_threads_value(body["cpu_threads"], "CPU 최대 스레드 수(cpu_threads)")
         if "training_device" in body:
             body["training_device"] = device_value(body["training_device"], "학습 장치(training_device)")
         lt = body.get("lora_training")
