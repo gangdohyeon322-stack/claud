@@ -981,7 +981,7 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
                checkpoint_dir: str | None = None, checkpoint_every_steps: int = 0,
                checkpoint_every_sec: float = 600.0, resume_checkpoint: str | None = None,
                pause_point=None, stop_requested=None, on_checkpoint=None,
-               sft_ratio=None, eval_every_steps=50, **ignored) -> dict:
+               sft_ratio=None, eval_every_steps=50, qlora=False, **ignored) -> dict:
     """공개 소형 언어모델에 LoRA 추가 학습. out_dir에 어댑터 + 토크나이저 + info.json 저장.
 
     resume_from: 기존 어댑터 폴더에서 새 학습을 시작 (기반 모델이 같아야 함, r/alpha는 기존 어댑터 값 유지).
@@ -1023,6 +1023,7 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
         m = ck_meta
         sft_ratio = m.get("sft_ratio")
         eval_every_steps = m.get("eval_every_steps", 50)
+        qlora = bool(m.get("qlora", False))
         try:
             base_model = str(m.get("base_model") or "")
             max_steps, lr, seq_len = int(m["steps"]), float(m["lr"]), int(m["seq_len"])
@@ -1090,6 +1091,8 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
     # 장치: 요청 → LEARNBOX_DEVICE → auto (accel). dev는 정식 이름(비교·meta·info·문구), tdev는 .to()용 torch.device.
     # 고른 장치를 쓸 수 없으면 CPU + 안내 문구(dev_note).
     dev, tdev, dev_note = accel.pick(accel.requested_device(device))
+    if qlora and dev != "cuda":
+        raise ValueError("QLoRA는 NVIDIA CUDA GPU에서만 사용할 수 있습니다. TPU에서는 qlora를 끄세요.")
     accel.manual_seed(tdev, seed)  # TPU만 (dropout이 장치 난수를 쓴다). 다른 장치는 아무것도 하지 않는다
     est = estimate_lora(base_model, lora_r, seq_len, batch_size)
     # 정밀도: _plan(예전 규칙) → accel.lora_precision. bf16을 하드웨어로 지원하지 않는 GPU는 fp16 혼합 정밀도가 기본
@@ -1123,7 +1126,23 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
     tok_src = str(tok_dir) if tok_dir and tok_dir.is_dir() and _has_tokenizer(tok_dir) else base_model
     tok = _load_tokenizer(tok_src, fallback=base_model, on_download=on_download)
     pad_id = _pad_id(tok)
-    model = _from_pretrained(AutoModelForCausalLM, base_model, on_download=on_download, dtype=torch_dtype)
+    if qlora:
+        try:
+            import bitsandbytes  # noqa: F401
+            from transformers import BitsAndBytesConfig
+            from peft import prepare_model_for_kbit_training
+        except ImportError as e:
+            raise ValueError("QLoRA에는 bitsandbytes와 accelerate가 필요합니다: pip install bitsandbytes accelerate") from e
+        quant = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                                   bnb_4bit_use_double_quant=True,
+                                   bnb_4bit_compute_dtype=torch.bfloat16 if accel.native_bf16("cuda") else torch.float16)
+        model = _from_pretrained(AutoModelForCausalLM, base_model, on_download=on_download,
+                                 dtype=torch_dtype, quantization_config=quant, device_map={"": str(tdev)})
+        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=use_ckpt,
+                                                gradient_checkpointing_kwargs={"use_reentrant": False})
+        notes.append("QLoRA: 기반 모델을 NF4 4비트로 불러옵니다.")
+    else:
+        model = _from_pretrained(AutoModelForCausalLM, base_model, on_download=on_download, dtype=torch_dtype)
     max_pos = _max_positions(model.config)
     if max_pos and seq_len > max_pos:
         notes.append(f"seq_len을 모델 최대 길이 {max_pos}로 줄였습니다.")
@@ -1134,8 +1153,9 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
         model.config.use_cache = False
     except AttributeError:
         pass
-    _to_train_device(model, dev, tdev)
-    if use_ckpt:
+    if not qlora:
+        _to_train_device(model, dev, tdev)
+    if use_ckpt and not qlora:
         _enable_checkpointing(model)
     check_cancel()
     if ck_dir is not None:
@@ -1148,7 +1168,8 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
     else:
         model = get_peft_model(model, LoraConfig(r=lora_r, lora_alpha=lora_alpha, lora_dropout=0.05,
                                                  target_modules="all-linear", task_type="CAUSAL_LM"))
-    _to_train_device(model, dev, tdev)
+    if not qlora:
+        _to_train_device(model, dev, tdev)
     if use_ckpt and accel.tpu_backend(tdev) == "torch_tpu" and _disable_dropout(model):
         # TorchTPU 알려진 문제(#6966): 즉시 실행 + 활성값 체크포인팅 + dropout이면 기울기가 조용히 틀린다.
         notes.append("TPU(torch_tpu)에서 활성값 체크포인팅을 쓰므로 기울기 오류를 피하려고 dropout을 끄고 학습합니다.")
@@ -1336,7 +1357,7 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
                 "device": dev, "amp": bool(use_amp), "n_eval": n_eval, "train_tokens": len(train_ids),
                 "qa_examples": len(qa_examples), "chat_path": rec["chat_path"],
                 "chat_examples": len(chat_examples),
-                "sft_ratio": sft_ratio, "eval_every_steps": eval_every_steps,
+                "sft_ratio": sft_ratio, "eval_every_steps": eval_every_steps, "qlora": qlora,
             }
             summary = dict(ckpt.commit(ck_root, tmp, meta))
         except Exception as e:  # 저장장치 문제 등: 학습은 계속하고 다음 기회에 다시 저장
@@ -1475,7 +1496,7 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
         "trainable_params": int(trainable), "total_params": int(total),
         "train_loss": rnd4(sum(tail) / len(tail)) if tail else None,
         "eval_loss_before": rnd4(eval_before), "eval_loss_after": rnd4(eval_after),
-        "best_eval_step": best_step, "sft_ratio": p_qa, "eval_every_steps": eval_every_steps,
+        "best_eval_step": best_step, "sft_ratio": p_qa, "eval_every_steps": eval_every_steps, "qlora": qlora,
         "perplexity_after": rnd4(math.exp(min(eval_after, 30.0))) if eval_after is not None else None,
         "seconds": round(elapsed_before + time.time() - t0 - paused, 1), "threads": n_threads,
         "train_blocks": len(train_blocks), "train_tokens": len(train_ids), "train_texts": len(train_texts),

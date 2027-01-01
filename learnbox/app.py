@@ -739,6 +739,7 @@ class App:
             "qa_path": str(qa) if use_qa and qa.is_file() else None, "threads": self._threads(p),
             "chat_path": str(chat_file) if use_chat and chat_file.is_file() else None,
             "sft_ratio": p.get("sft_ratio", lt.get("sft_ratio")),
+            "qlora": _bool(p.get("qlora", lt.get("qlora", False))),
             "eval_every_steps": _int(p.get("eval_every_steps"), lt.get("eval_every_steps", 50), "eval_every_steps", 1, 10000000),
             "device": self._train_device(p), "amp": self._train_amp(p),
         }
@@ -771,6 +772,7 @@ class App:
                     qa_path=plan["qa_path"], resume_from=plan["resume"]["path"] if plan["resume"] else None,
                     threads=plan["threads"], device=plan["device"], amp=plan["amp"],
                     sft_ratio=plan["sft_ratio"], eval_every_steps=plan["eval_every_steps"],
+                    qlora=plan["qlora"],
                     **({"chat_path": plan["chat_path"]} if plan["chat_path"] else {}), **common)
         name, out, info = self._run_training(ctx, "lora", root, call)
         info["corpus"] = corpus
