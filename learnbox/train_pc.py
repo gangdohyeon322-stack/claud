@@ -980,7 +980,8 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
                max_train_tokens: int | None = None, seed: int = 0,
                checkpoint_dir: str | None = None, checkpoint_every_steps: int = 0,
                checkpoint_every_sec: float = 600.0, resume_checkpoint: str | None = None,
-               pause_point=None, stop_requested=None, on_checkpoint=None, **ignored) -> dict:
+               pause_point=None, stop_requested=None, on_checkpoint=None,
+               sft_ratio=None, eval_every_steps=50, **ignored) -> dict:
     """공개 소형 언어모델에 LoRA 추가 학습. out_dir에 어댑터 + 토크나이저 + info.json 저장.
 
     resume_from: 기존 어댑터 폴더에서 새 학습을 시작 (기반 모델이 같아야 함, r/alpha는 기존 어댑터 값 유지).
@@ -1020,6 +1021,8 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
                  "seed": seed, "dtype": dtype,
                  "max_train_tokens": max_train_tokens, "gradient_checkpointing": gradient_checkpointing}
         m = ck_meta
+        sft_ratio = m.get("sft_ratio")
+        eval_every_steps = m.get("eval_every_steps", 50)
         try:
             base_model = str(m.get("base_model") or "")
             max_steps, lr, seq_len = int(m["steps"]), float(m["lr"]), int(m["seq_len"])
@@ -1173,8 +1176,8 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
     eval_t = torch.frombuffer(eval_ids, dtype=torch.int32) if len(eval_ids) else torch.zeros(0, dtype=torch.int32)
     train_blocks = _make_blocks(len(train_ids), seq_len)
     eval_spans = [(eval_t, s, e) for s, e in _make_blocks(len(eval_ids), seq_len)][:n_eval]
-    if not eval_spans:  # 평가 자료가 없으면 학습 자료 끝부분으로
-        eval_spans = [(train_t, s, e) for s, e in train_blocks[-n_eval:]]
+    if not eval_spans:
+        notes.append("독립 평가 자료가 없어 평가 손실을 계산하지 않습니다. 서로 다른 문서를 추가하세요.")
 
     if ck_meta is not None and qa_path and not Path(qa_path).is_file() and ck_meta.get("qa_examples"):
         notes.append(f"체크포인트에 기록된 Q&A 파일이 없어 Q&A 예시 없이 이어서 학습합니다: {qa_path}")
@@ -1200,6 +1203,10 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
         raise ValueError("학습할 자료가 없습니다. 먼저 자료를 수집하거나 파일을 가져오세요.")
     if train_blocks and sft_examples:
         p_qa = min(0.5, max(0.25, len(sft_examples) / (len(sft_examples) + len(train_blocks))))
+        if sft_ratio is not None:
+            p_qa = float(sft_ratio)
+            if not math.isfinite(p_qa) or not 0 <= p_qa <= 1:
+                raise ValueError("sft_ratio는 0과 1 사이여야 합니다.")
     else:
         p_qa = 1.0 if sft_examples else 0.0
     if ck_meta is not None:
@@ -1258,6 +1265,10 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
     qa_used = 0
     start = 1
     ck_scaler = None  # 저장된 기울기 스케일러 상태 (fp16 혼합 정밀도였을 때만)
+    best_state = ck_tr.get("best_state") if ck_tr else None
+    best_loss = ck_tr.get("best_loss") if ck_tr else None
+    best_step = ck_tr.get("best_step") if ck_tr else None
+    eval_every_steps = max(1, int(eval_every_steps or 50))
     if ck_tr is not None:
         try:
             opt.load_state_dict(ck_tr["opt"])
@@ -1308,6 +1319,7 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
                 "opt": accel.to_cpu(opt.state_dict(), dev), "py_rng": rnd.getstate(),
                 "torch_rng": torch.get_rng_state(), "cuda_rng": accel.rng_state(dev),
                 "history": list(history), "qa_used": int(qa_used), "param_names": list(param_names),
+                "best_state": best_state, "best_loss": best_loss, "best_step": best_step,
                 "scaler": scaler.state_dict() if scaler.is_enabled() else None,
             }, tmp / _CKPT_TRAINER)
             meta = {
@@ -1324,6 +1336,7 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
                 "device": dev, "amp": bool(use_amp), "n_eval": n_eval, "train_tokens": len(train_ids),
                 "qa_examples": len(qa_examples), "chat_path": rec["chat_path"],
                 "chat_examples": len(chat_examples),
+                "sft_ratio": sft_ratio, "eval_every_steps": eval_every_steps,
             }
             summary = dict(ckpt.commit(ck_root, tmp, meta))
         except Exception as e:  # 저장장치 문제 등: 학습은 계속하고 다음 기회에 다시 저장
@@ -1391,6 +1404,11 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
             compiles_base = accel.compile_count()
         if n_ok:
             history.append(acc / n_ok)
+        if eval_spans and (step % eval_every_steps == 0 or step == max_steps):
+            score = evaluate()
+            if score is not None and math.isfinite(score) and (best_loss is None or score < best_loss):
+                best_loss, best_step = score, step
+                best_state = {name: p.detach().cpu().clone() for name, p in named}
         el = max(0.0, time.time() - t_loop - paused)  # 일시정지 시간 제외
         eta = el / max(1, step - start + 1) * (max_steps - step)
         last = f"{history[-1]:.3f}" if history else "-"
@@ -1426,6 +1444,11 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
                          "(입력 모양이 바뀌면 학습이 느려집니다).")
     done = stopped_at if stopped_at is not None else max_steps
 
+    if best_state is not None:
+        with torch.no_grad():
+            for name, p in named:
+                p.copy_(best_state[name].to(device=p.device, dtype=p.dtype))
+
     progress(0.95, "학습 후 평가 중")
     eval_after = evaluate()
 
@@ -1452,6 +1475,7 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
         "trainable_params": int(trainable), "total_params": int(total),
         "train_loss": rnd4(sum(tail) / len(tail)) if tail else None,
         "eval_loss_before": rnd4(eval_before), "eval_loss_after": rnd4(eval_after),
+        "best_eval_step": best_step, "sft_ratio": p_qa, "eval_every_steps": eval_every_steps,
         "perplexity_after": rnd4(math.exp(min(eval_after, 30.0))) if eval_after is not None else None,
         "seconds": round(elapsed_before + time.time() - t0 - paused, 1), "threads": n_threads,
         "train_blocks": len(train_blocks), "train_tokens": len(train_ids), "train_texts": len(train_texts),
@@ -1718,3 +1742,4 @@ def chat(messages: list[dict], base_model: str | None = None, adapter_dir: str |
     text = _clean_answer(text)
     cites = extract_citations(text, contexts) if contexts and _CITE_RE.search(text or "") else []
     return {"answer": text, "citations": cites}
+

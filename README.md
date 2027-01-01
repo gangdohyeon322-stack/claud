@@ -171,6 +171,10 @@ LearnBox 실행 중: http://127.0.0.1:8750
 
 ### LoRA 학습 (공개 모델 + 내 자료)
 
+- `data/config.json`의 `lora_training.sft_ratio`로 문서와 Q&A·대화 데이터 혼합 비율을 설정합니다. `null`은 자동이며, 0~1은 Q&A·대화 배치의 비율입니다. 한 종류만 있으면 해당 자료만 사용합니다.
+- `lora_training.eval_every_steps`(기본 50)마다 독립 평가 자료의 손실을 측정하고 가장 낮았던 단계의 어댑터를 저장합니다. 평가 자료가 없으면 최종 단계를 저장합니다. 체크포인트 재개 시 설정과 최적 가중치도 복원합니다. 손실은 답변의 사실 정확도를 보장하지 않습니다.
+- 별도로 준비한 평가 질문 JSONL(`question`, `contexts`, 선택적 `reference`)에 대해 `python -m learnbox.evaluate_qa 질문.jsonl --base-model 모델명 --adapter 어댑터경로 --output 결과.jsonl`을 실행하면 학습 전후 답변을 기록합니다. 질문과 근거는 학습 자료와 독립적으로 준비하고 결과는 사람이 평가해야 합니다.
+
 - [학습] 탭 또는 `python -m learnbox train-lora --max-steps 200`
 - 수집·가져온 자료로 말뭉치(`data/datasets/corpus-*`)를 만들고, 기반 모델에 LoRA 어댑터를 학습해 `data/models/lora-*`에 저장합니다. Q&A 데이터(`data/datasets/qa.jsonl`)가 있으면 함께 학습합니다(기본 켜짐).
 - 학습 전후 **평가 손실**을 기록합니다. 값이 내려가면 내 자료의 문체·용어에 더 맞춰졌다는 뜻입니다.
@@ -515,3 +519,4 @@ python -m learnbox.setup_accel [--check] [--dry-run] [--force] [--backend auto|t
 ```bash
 .venv/bin/python -m unittest discover -s tests
 ```
+

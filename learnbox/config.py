@@ -67,6 +67,8 @@ DEFAULTS: dict = {
         "lora_r": 8,
         "lora_alpha": 16,
         "use_qa": True,
+        "sft_ratio": None,
+        "eval_every_steps": 50,
         # 정밀도: auto(bf16 가능하면 bf16, 아니면 fp16 혼합 정밀도) | fp16 | off(예전 방식) | fp32.
         # 우선순위: 요청의 amp → 환경변수 LEARNBOX_AMP → 이 값 → auto
         "amp": "auto",
@@ -290,3 +292,4 @@ class Config:
         if hmac.compare_digest(h, a["user_pin_hash"]):
             return "user"
         return None
+
