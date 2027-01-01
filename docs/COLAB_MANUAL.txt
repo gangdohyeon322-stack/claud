@@ -128,7 +128,7 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"   # 브랜치 이름이 바뀌�
 | 서버·검색·자료 수집만 | **CPU** | 요금이 적음, 학습은 느림 |
 
 - TPU는 **학습에만** 씁니다. TPU 런타임에서 답변(LoRA·소형 AI)과 의미 검색 색인은 TPU를 쓰지 않고 CPU로 합니다.
-- TPU에서 끊긴 학습을 T4에서, T4에서 끊긴 학습을 TPU에서 이어서 할 수 있습니다([8-4](#8-4-다른-런타임에서-이어서-재개-tpu--t4)).
+- 일반 LoRA와 소형 모델은 TPU와 T4 사이에서 이어서 학습할 수 있습니다([8-4](#8-4-다른-런타임에서-이어서-재개-tpu--t4)). QLoRA 체크포인트는 CUDA GPU가 필요합니다.
 
 > **런타임을 바꾸면 `/content`가 모두 지워집니다.** 바꾸기 전에 반드시 [10. 백업](#10-백업)을 하세요.
 
@@ -461,6 +461,60 @@ CPU에서 학습할 때는 작게:
 - TPU 런타임에는 `nvidia-smi`가 없습니다. 로그(`tail`)나 [작업] 탭으로 확인하고, `tpu-info`가 있으면 `!tpu-info`로 TPU 사용량을 봅니다.
 - 셀 명령으로 시작한 학습에는 **일시정지 버튼이 없습니다.** 대신 중간 저장됩니다(위 예시들은 `--checkpoint-minutes 5`라 5분마다, 이 옵션을 빼거나 웹 화면에서 시작한 학습은 기본 **10분**마다). 4-7 설정을 했으면 드라이브에 저장됩니다. 일시정지가 필요하면 웹 화면(7-2)으로 시작하세요.
 
+### 7-3-1. GPU QLoRA와 평가 설정
+
+QLoRA는 NVIDIA GPU에서 기반 모델을 4비트 NF4로 불러와 메모리 사용량을 줄이는 선택 기능입니다. 속도나 답변 품질이 반드시 좋아지는 것은 아닙니다. **TPU에서는 지원하지 않으므로 끄고 일반 LoRA를 사용합니다.** QLoRA를 켠 체크포인트는 재개할 때도 CUDA GPU와 관련 패키지가 필요합니다.
+
+아래는 **웹에서 새 LoRA 학습을 시작하는 경우**입니다. 서버는 시작할 때 설정을 읽으므로 진행 중인 작업이 없을 때 서버를 중지하고, 설정을 바꾼 뒤 서버를 다시 시작하세요. 백업을 복원하는 시작 스크립트를 사용한다면 복원 완료 후 설정하세요. 서버와 별도 학습 프로세스가 켜진 채로 `config.json`을 동시에 수정하지 마세요.
+
+1. 코랩 런타임을 T4 같은 NVIDIA GPU로 선택하고, 서버를 중지한 뒤 필요한 패키지를 설치합니다. 새 런타임에서는 패키지를 다시 설치해야 합니다.
+
+```python
+!pkill -f "[l]earnbox --data"
+!pip install bitsandbytes accelerate
+!nvidia-smi
+```
+
+2. `/content/data`가 준비된 상태에서 다음 셀로 설정합니다. 기존 PIN과 다른 설정은 유지됩니다.
+
+```python
+from learnbox.config import Config
+c = Config('/content/data')
+c.update({'lora_training': {'qlora': True, 'sft_ratio': 0.5, 'eval_every_steps': 50}})
+print(c['lora_training'])
+```
+
+이 셀에서 `ModuleNotFoundError`가 나면 먼저 `%cd /content/claud`를 실행하세요. `qlora: True`는 QLoRA를 켭니다. `sft_ratio: 0.5`는 일반 문서와 Q&A·대화 자료가 모두 있을 때 Q&A·대화 배치를 고를 확률이 50%라는 뜻입니다. 0~1을 입력하거나 `None`으로 두어 자동으로 정할 수 있습니다. 한 종류만 있으면 그 자료만 사용합니다. `eval_every_steps: 50`은 독립 평가 자료가 있을 때 50단계마다 평가한다는 뜻입니다.
+
+3. [4-8](#4-8-서버-켜기) 명령으로 서버를 다시 시작한 뒤 웹 [학습]에서 LoRA 학습을 시작합니다. `colab/start.sh`를 다시 실행하면 백업의 설정으로 복원될 수 있으니 주의하세요. 학습에 쓰이지 않은 평가 자료가 있으면 중간 평가에서 손실이 가장 낮았던 가중치를 결과로 저장합니다. 독립 평가 자료가 없으면 평가 손실은 표시되지 않고 마지막 가중치를 저장합니다. 손실이 낮아져도 답변이 사실이라는 보장은 없습니다. 중단 후 체크포인트를 재개하면 저장 당시 QLoRA·혼합 비율·평가 간격을 사용합니다.
+
+TPU로 새 학습을 하거나 일반 LoRA로 돌아갈 때는 **서버를 중지하고** 다음 셀을 실행한 뒤 다시 시작합니다. 이미 만든 QLoRA 체크포인트의 재개 방식은 이 설정으로 바뀌지 않습니다.
+
+```python
+from learnbox.config import Config
+c = Config('/content/data')
+c.update({'lora_training': {'qlora': False}})
+```
+
+### 7-3-2. 학습 전후 답변 비교
+
+학습에 사용하지 않은 질문과 근거를 직접 준비합니다. 아래는 형식 예시입니다. 실제 평가는 학습 자료와 겹치지 않는 질문·근거를 여러 개 준비하고, 기대 답변도 직접 검토해 넣으세요. 같은 문서의 조각과 정확히 같은 조각은 말뭉치 분리 때 함께 묶지만, 비슷한 문서나 별도로 만든 Q&A의 중복은 자동으로 모두 제거하지 않습니다.
+
+```python
+%%writefile /content/questions.jsonl
+{"question":"수업은 언제 시작하나요?","contexts":[{"title":"일정","content":"수업은 월요일 오전 9시에 시작합니다."}],"reference":"월요일 오전 9시"}
+```
+
+아래의 모델 이름과 어댑터 경로를 본인의 값으로 바꾸세요. 어댑터 폴더는 학습 결과의 `data/models/lora-...` 경로입니다. 결과 파일이 이미 있으면 덮어쓰지 않으므로 다른 이름을 지정하세요.
+
+```python
+%cd /content/claud
+!python -m learnbox.evaluate_qa /content/questions.jsonl --base-model Qwen/Qwen2.5-0.5B-Instruct --adapter /content/data/models/lora-여기에모델폴더 --output /content/eval-results.jsonl
+!cat /content/eval-results.jsonl
+```
+
+결과에는 질문·근거·참고 답변과 기반 모델(`before`), LoRA 적용 모델(`after`)의 답변이 기록됩니다. 자동 채점은 하지 않으므로 사실 정확성, 근거 활용과 모르는 질문에 대한 답변을 사람이 비교하세요. `/content`의 결과는 세션 종료 시 사라지므로 필요한 경우 드라이브에 복사하세요.
+
 ### 7-4. 학습 결과 보관
 
 완료된 모델은 `/content/data/models`에 저장됩니다. [10. 백업](#10-백업)으로 드라이브에 옮기세요.
@@ -499,7 +553,7 @@ TPU 런타임에서 셀 명령으로 이어서 할 때는 서버를 먼저 끕�
 
 ### 8-4. 다른 런타임에서 이어서 재개 (TPU ↔ T4)
 
-TPU 세션 시간이 끝나 끊긴 학습을 다음날 T4에서, T4에서 끊긴 학습을 TPU에서 이어서 할 수 있습니다. CPU로도 됩니다.
+일반 LoRA와 소형 모델은 TPU 세션이 끝난 뒤 T4에서, 또는 T4에서 TPU나 CPU로 이어서 할 수 있습니다. QLoRA 체크포인트는 CUDA GPU에서만 재개할 수 있습니다.
 
 1. 학습을 시작한 뒤 [10. 백업](#10-백업)을 해 둡니다(작업 기록이 든 `learnbox.db`가 있어야 [작업] 탭에 이어서 재개가 나옴). 체크포인트는 드라이브에 있어야 합니다(4-7).
 2. 새 런타임(T4 또는 v5e-1 TPU)을 고르고 [5장](#5-다음날-이어서-시작하기) 순서로 준비합니다.
@@ -1400,3 +1454,4 @@ BRANCH = "claude/vibe-scraping-ai-engine-din8fn"
 !cat "/content/drive/MyDrive/LearnBox/최신/백업시각.txt"
 ```
 (`backup_drive.py`는 10-1의 셀로 먼저 만듭니다.)
+
