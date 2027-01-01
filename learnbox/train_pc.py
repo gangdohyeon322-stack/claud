@@ -1173,8 +1173,8 @@ def train_lora(train_path, eval_path, out_dir, base_model, max_steps=200, lr=2e-
     eval_t = torch.frombuffer(eval_ids, dtype=torch.int32) if len(eval_ids) else torch.zeros(0, dtype=torch.int32)
     train_blocks = _make_blocks(len(train_ids), seq_len)
     eval_spans = [(eval_t, s, e) for s, e in _make_blocks(len(eval_ids), seq_len)][:n_eval]
-    if not eval_spans:  # 평가 자료가 없으면 학습 자료 끝부분으로
-        eval_spans = [(train_t, s, e) for s, e in train_blocks[-n_eval:]]
+    if not eval_spans:
+        notes.append("독립 평가 자료가 없어 평가 손실을 계산하지 않습니다. 서로 다른 문서를 추가하세요.")
 
     if ck_meta is not None and qa_path and not Path(qa_path).is_file() and ck_meta.get("qa_examples"):
         notes.append(f"체크포인트에 기록된 Q&A 파일이 없어 Q&A 예시 없이 이어서 학습합니다: {qa_path}")
@@ -1718,3 +1718,4 @@ def chat(messages: list[dict], base_model: str | None = None, adapter_dir: str |
     text = _clean_answer(text)
     cites = extract_citations(text, contexts) if contexts and _CITE_RE.search(text or "") else []
     return {"answer": text, "citations": cites}
+
