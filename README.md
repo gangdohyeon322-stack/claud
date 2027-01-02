@@ -190,6 +190,50 @@ LearnBox 실행 중: http://127.0.0.1:8750
 - 질문: 답변 방식 **자체 언어**를 고르면 가장 알맞은 문장에 이어 씁니다(사실 확인은 출처). 모델 카드에서 **PC에서 생성**도 됩니다.
 - 권장 순서: slm-5m로 시험 → slm-10m → 검증 손실·문장 비교 → 필요하면 slm-20m. 자료 7,800만 자(토큰 약 2,000만~5,000만) 기준으로 5,000만 파라미터 이상은 데이터가 부족합니다.
 
+#### SLM 모델 구조와 학습 안정화
+
+- 구조 추가: **QK Normalization**(새 모델 기본 켬), **Sliding Window Attention**(`window`, 0=전체), **KV Cache**(생성할 때 앞 토큰을 다시 계산하지 않음), SDPA, Weight Tying. 문맥을 넘는 생성은 RoPE 표를 늘리고 뒤쪽 절반으로 다시 시작합니다.
+- `target_params`(목표 파라미터 수)를 주면 규모에 맞는 구조(너비·깊이·헤드)를 자동으로 고릅니다. 예: `--target-params 8000000`.
+- **지속 사전 학습**: `--init-from 모델번호`. 새 자료를 같은 토크나이저로 토큰화해 이어서 학습합니다.
+- **최적 가중치 자동 저장**: 검증 손실이 가장 낮았던 단계의 가중치를 `model.pt`로 저장합니다. **Early Stopping**: `--early-stop N`.
+- **NaN/Inf 감지**: 손실이 NaN/Inf인 단계는 건너뛰고, 20단계 연속이면 안내와 함께 멈춥니다. 기울기 폭주·소실도 감지해 메모에 남깁니다.
+- 진행 표시에 **초당 학습 토큰**과 남은 시간을 보여 줍니다. `--max-tokens`로 학습할 최대 토큰 수를 정합니다.
+- 중간 저장: 시간(`checkpoint_minutes`) 또는 단계(`--checkpoint-steps`) 기준입니다. 가중치, 옵티마이저(학습률 포함), 스케일러, 난수 상태를 저장합니다. **SHA-256**을 `checkpoint.json`에 적고, 최근 저장이 손상되면 이전 저장(`checkpoint.prev.pt`)에서 이어서 합니다.
+- 모델 파일은 `model.pt` 외에 safetensors 패키지가 있으면 `model.safetensors`로도 저장합니다. `info.json`에 SHA-256과 초기화 기록(무작위 초기화, 외부 가중치·토크나이저 없음)을 남깁니다.
+- CUDA에서는 Fused AdamW(안 되면 일반 AdamW), Pinned Memory와 비동기 전송, `--grad-checkpointing`(메모리 절약)을 씁니다.
+
+#### SLM 대화 학습(SFT)과 대화
+
+- [학습] 탭 **자체 언어 모델 대화 학습 (SFT)** 또는 `train-slm-sft`. 대화 틀은 `<|system|>…<|end|><|user|>…<|end|><|assistant|>…<|end|>`입니다(자체 BPE의 특수 토큰이고, 예전 토크나이저는 어휘를 늘려 자동으로 추가합니다).
+- 데이터는 모두 자체 제작입니다. 외부 AI를 쓰지 않습니다.
+  - `chat.jsonl`: 챗봇 이름·말투 정체성 대화. 없으면 바로 만듭니다.
+  - `datasets/sft.jsonl`: 직접 쓴 대화. API `GET/POST /api/slm/sft-data`로 편집하고, 저장할 때마다 이전 파일을 `sft-versions/`에 버전으로 남깁니다.
+  - 문서 제목과 첫 문단으로 만든 규칙 합성 대화.
+  - 품질 검사로 빈 답변, 깨진 글자, 질문 복사, 중복을 뺍니다.
+- 답변 부분만 손실에 넣습니다. `replay_ratio`(기본 0.2)만큼 사전 학습 자료를 섞어 **기존 지식 복습**(망각 방지)을 합니다. `train_layers`로 위쪽 N개 층만 학습할 수 있습니다(선택적 레이어 학습).
+- [대화] 탭에서 **자체 언어 모델**을 고르면 외부 AI·웹 검색·RAG 없이 모델만으로 답합니다. 지원 기능:
+  - **실시간 스트리밍**, 생성 중단, 답변 다시 만들기, 이어서 생성, 답변 복사, 대화 내보내기(Markdown)
+  - 다중 턴 대화, 대화 기록(브라우저 저장), 긴 대화의 **자동 문맥 압축**(오래된 턴부터 생략)
+  - 코드 블록 표시, 시스템 프롬프트 지정
+- 터미널: `python -m learnbox chat --engine slm`(스트리밍, Ctrl+C로 중단).
+
+#### SLM 생성 엔진
+
+설정 `chatbot.generation` 또는 요청 값으로 정합니다. 대화 화면에서는 **생성 설정**에서 바꿉니다.
+
+| 설정 | 뜻 |
+|---|---|
+| `temperature` | 0이면 Greedy Decoding |
+| `top_k` · `top_p` · `min_p` · `typical_p` | Top-K · Top-P · Min-P · Typical Sampling |
+| `repetition_penalty` · `frequency_penalty` · `presence_penalty` | 반복 · 빈도 · 존재 벌점 |
+| `num_beams` | 2 이상이면 Beam Search |
+| `max_new` · `min_new` | 최대·최소 생성 토큰 |
+| `stop` | 사용자 지정 종료 문자열 |
+| `no_repeat_ngram` | 같은 n-gram 반복 금지 |
+| `seed` | 같은 결과 재현 |
+
+같은 토큰 묶음이 3번 연달아 나오면 멈춥니다(무한 반복 방지). 결과에 초당 생성 토큰과 첫 토큰 시간을 함께 돌려줍니다.
+
 ### LoRA 학습 (공개 모델 + 내 자료)
 
 - **GPU QLoRA (선택):** 코랩 NVIDIA GPU에서 `pip install bitsandbytes accelerate` 후 `data/config.json`의 `lora_training.qlora`를 `true`로 설정하면 기반 모델을 4비트 NF4로 불러옵니다. 기본값은 `false`입니다. TPU에서는 `false`로 설정하세요. QLoRA는 메모리를 줄이지만 속도나 품질 향상을 보장하지 않습니다. QLoRA 체크포인트 재개에도 CUDA와 두 패키지가 필요합니다.
@@ -484,7 +528,9 @@ python -m learnbox estimate [--preset nano|mini|small|base|large|custom] [--d-mo
 python -m learnbox estimate --kind lora [--base-model ID] [--lora-r N] [--seq-len N] [--batch-size N] [--device 장치]
 python -m learnbox device [--json]
 python -m learnbox train-tiny [--preset ...] [--d-model ...] [--steps N] [--batch-size N] [--lr X] [--resume 모델번호] [--checkpoint-minutes N] [--device 장치]
-python -m learnbox train-slm [--preset slm-5m|slm-10m|slm-20m] [--epochs X] [--batch-size N] [--grad-accum N] [--lr X] [--seq-len N] [--vocab-size N] [--data-dir 폴더] [--resume-checkpoint 폴더] [--max-seconds N] [--checkpoint-minutes N] [--device 장치]
+python -m learnbox train-slm [--preset slm-5m|slm-10m|slm-20m] [--epochs X] [--batch-size N] [--grad-accum N] [--lr X] [--seq-len N] [--vocab-size N] [--data-dir 폴더] [--resume-checkpoint 폴더] [--max-seconds N] [--target-params N] [--qk-norm 0|1] [--window N] [--early-stop N] [--checkpoint-steps N] [--max-tokens N] [--grad-checkpointing] [--init-from 모델번호] [--checkpoint-minutes N] [--device 장치]
+python -m learnbox train-slm-sft [--base 모델번호] [--epochs X] [--lr X] [--batch-size N] [--replay-ratio 0~1] [--train-layers N] [--no-docs] [--device 장치]
+python -m learnbox chat --engine slm [--model-id N] [--temperature X] [--top-p X] [--max-new N]
 python -m learnbox train-lora [--base-model ID] [--lora-r N] [--max-steps N] [--seq-len N] [--resume 모델번호] [--no-qa] [--checkpoint-minutes N] [--device 장치] [--amp auto|fp16|off|fp32]
 python -m learnbox jobs [--limit N] | resume-job <작업 번호> [--device 장치]
 python -m learnbox index-embeddings

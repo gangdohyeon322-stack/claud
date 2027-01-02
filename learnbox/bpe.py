@@ -17,6 +17,8 @@ from pathlib import Path
 
 SPECIALS = ["<pad>", "<unk>", "<bos>", "<eos>"]
 N_SPECIAL = len(SPECIALS)
+# 대화(SFT)용 특수 토큰: 병합 뒤, 어휘 맨 끝에 붙는다 (예전 토크나이저 파일을 읽을 때도 자동으로 붙임)
+CHAT_SPECIALS = ["<|system|>", "<|user|>", "<|assistant|>", "<|end|>"]
 BYTE0 = N_SPECIAL                       # 바이트 b의 id = BYTE0 + b
 FIRST_MERGE = BYTE0 + 256
 
@@ -28,20 +30,26 @@ def pre_tokenize(text: str) -> list[str]:
 
 
 class BPETokenizer:
-    def __init__(self, merges: list[tuple[int, int]] | None = None, specials: list[str] | None = None):
+    def __init__(self, merges: list[tuple[int, int]] | None = None, specials: list[str] | None = None,
+                 extras: list[str] | None = None):
         self.specials = list(specials or SPECIALS)
         self.merges = [tuple(m) for m in (merges or [])]
         self.ranks = {m: i for i, m in enumerate(self.merges)}
         self.vocab: list[bytes] = [b""] * N_SPECIAL + [bytes([b]) for b in range(256)]
         for a, b in self.merges:
             self.vocab.append(self.vocab[a] + self.vocab[b])
+        self.extras = list(CHAT_SPECIALS if extras is None else extras)
+        self.extra_ids = {t: len(self.vocab) + i for i, t in enumerate(self.extras)}
+        self._extra_re = re.compile("(" + "|".join(re.escape(t) for t in self.extras) + ")") if self.extras else None
         self._cache: dict[str, list[int]] = {}
 
     # --- 정보 ---
     def get_vocab_size(self) -> int:
-        return len(self.vocab)
+        return len(self.vocab) + len(self.extras)
 
     def token_to_id(self, token: str) -> int | None:
+        if token in self.extra_ids:
+            return self.extra_ids[token]
         return self.specials.index(token) if token in self.specials else None
 
     # --- 인코딩/디코딩 ---
@@ -74,38 +82,53 @@ class BPETokenizer:
             self._cache[word] = ids
         return ids
 
-    def encode(self, text: str) -> list[int]:
+    def encode(self, text: str, allow_special: bool = False) -> list[int]:
+        """글 -> 토큰 번호. allow_special=True면 '<|user|>' 같은 대화 특수 토큰 글자를 특수 토큰으로 바꾼다
+        (사전 학습 자료에서는 끄고, 대화 틀을 만들 때만 켠다)."""
+        text = unicodedata.normalize("NFC", str(text or ""))
         out: list[int] = []
-        for w in pre_tokenize(unicodedata.normalize("NFC", str(text or ""))):
-            out.extend(self._bpe(w))
+        parts = self._extra_re.split(text) if (allow_special and self._extra_re) else [text]
+        for part in parts:
+            if allow_special and part in self.extra_ids:
+                out.append(self.extra_ids[part])
+                continue
+            for w in pre_tokenize(part):
+                out.extend(self._bpe(w))
         return out
 
     def encode_batch(self, texts) -> list[list[int]]:
         return [self.encode(t) for t in texts]
 
-    def decode(self, ids) -> str:
-        data = b"".join(self.vocab[i] for i in ids if N_SPECIAL <= int(i) < len(self.vocab))
-        return data.decode("utf-8", errors="replace")
+    def decode(self, ids, keep_special: bool = False, errors: str = "replace") -> str:
+        parts, n = [], len(self.vocab)
+        for i in ids:
+            i = int(i)
+            if N_SPECIAL <= i < n:
+                parts.append(self.vocab[i])
+            elif keep_special and n <= i < n + len(self.extras):
+                parts.append(self.extras[i - n].encode())
+        return b"".join(parts).decode("utf-8", errors=errors)
 
     # --- 저장/불러오기 ---
     def save(self, path) -> None:
-        Path(path).write_text(json.dumps({"type": "learnbox-bpe", "version": 1, "specials": self.specials,
-                                          "merges": [list(m) for m in self.merges]}), encoding="utf-8")
+        Path(path).write_text(json.dumps({"type": "learnbox-bpe", "version": 2, "specials": self.specials,
+                                          "extras": self.extras, "merges": [list(m) for m in self.merges]}),
+                              encoding="utf-8")
 
     @classmethod
     def from_file(cls, path) -> "BPETokenizer":
         d = json.loads(Path(path).read_text(encoding="utf-8"))
         if d.get("type") != "learnbox-bpe":
             raise ValueError(f"LearnBox BPE 토크나이저 파일이 아닙니다: {path}")
-        return cls(d["merges"], d.get("specials"))
+        return cls(d["merges"], d.get("specials"), d.get("extras"))
 
 
 def train(texts, vocab_size: int = 8192, min_frequency: int = 2, max_words: int = 600_000,
           progress=None, check_cancel=None) -> BPETokenizer:
-    """texts로 BPE 병합을 학습한다. vocab_size = 특수 4 + 바이트 256 + 병합 수."""
-    n_merges = int(vocab_size) - FIRST_MERGE
+    """texts로 BPE 병합을 학습한다. vocab_size = 특수 4 + 바이트 256 + 병합 수 + 대화 특수 토큰 4."""
+    n_merges = int(vocab_size) - FIRST_MERGE - len(CHAT_SPECIALS)
     if n_merges < 0:
-        raise ValueError(f"어휘 크기는 {FIRST_MERGE} 이상이어야 합니다.")
+        raise ValueError(f"어휘 크기는 {FIRST_MERGE + len(CHAT_SPECIALS)} 이상이어야 합니다.")
     freq = Counter()
     for t in texts:
         freq.update(pre_tokenize(unicodedata.normalize("NFC", str(t or ""))))

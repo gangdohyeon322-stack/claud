@@ -6,6 +6,7 @@ import importlib
 import copy
 import json
 import mimetypes
+import os
 import re
 import secrets
 import shutil
@@ -14,6 +15,7 @@ import ssl
 import threading
 import time
 import traceback
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -199,11 +201,96 @@ def make_handler(app: App, sessions: Sessions):
 
     @route("POST", "/api/chat")
     def chat(h, m, body, role):
-        need_pkgs("torch", "transformers", "peft")
+        engine = str(body.get("engine") or "lora").strip().lower()
+        need_pkgs(*(("torch",) if engine == "slm" else ("torch", "transformers", "peft")))
         messages = body.get("messages")
         if not isinstance(messages, list):
             raise HttpError(400, "messages는 목록이어야 합니다.")
-        return app.chat(messages, body.get("engine") or "lora", body.get("model_id"), body.get("use_context"))
+        return app.chat(messages, engine, body.get("model_id"), body.get("use_context"), body)
+
+    @route("POST", "/api/chat/stream")
+    def chat_stream(h, m, body, role):
+        """자체 언어 모델 실시간 스트리밍 답변 (NDJSON 한 줄씩: {"delta"} … {"done", 통계}).
+        브라우저가 요청을 끊으면(답변 생성 중단) 생성도 멈춘다."""
+        need_pkgs("torch")
+        messages = body.get("messages")
+        if not isinstance(messages, list):
+            raise HttpError(400, "messages는 목록이어야 합니다.")
+        mdl, model, tok, msgs, system, cfg = app.slm_chat_prepare(messages, body.get("model_id"), body)
+        h.send_response(200)
+        h.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        h.send_header("Cache-Control", "no-store")
+        h.send_header("X-Content-Type-Options", "nosniff")
+        h.send_header("Connection", "close")
+        h.end_headers()
+        h.close_connection = True
+        try:
+            h.wfile.write((json.dumps({"model": mdl["name"]}, ensure_ascii=False) + "\n").encode())
+            h.wfile.flush()
+            for piece, st in importlib.import_module("learnbox.slm_chat").chat_stream(model, tok, msgs, system, cfg):
+                line = {"delta": piece} if not st.get("done") else {"done": True, **st}
+                h.wfile.write((json.dumps(line, ensure_ascii=False) + "\n").encode())
+                h.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:   # 머리글을 이미 보냈으므로 오류도 한 줄로
+            try:
+                h.wfile.write((json.dumps({"error": f"{type(e).__name__}: {e}"}, ensure_ascii=False) + "\n").encode())
+            except OSError:
+                pass
+        return None
+
+    @route("GET", "/api/slm/sft-data", "admin")
+    def sft_data_get(h, m, body, role):
+        """직접 쓴 대화 학습 데이터(datasets/sft.jsonl) 보기."""
+        rows = importlib.import_module("learnbox.slm_chat").load_sft_file(app.cfg.datasets_dir / "sft.jsonl")
+        return {"dialogs": rows[:h.qint("limit", 500, 1, 20000)], "total": len(rows)}
+
+    @route("POST", "/api/slm/sft-data", "admin")
+    def sft_data_put(h, m, body, role):
+        """sft.jsonl을 통째로 바꾼다. 이전 파일은 sft-versions/에 버전으로 남긴다 (학습 데이터 버전 관리)."""
+        rows = body.get("dialogs")
+        if not isinstance(rows, list) or len(rows) > 50000:
+            raise HttpError(400, "dialogs는 5만 개 이하의 목록이어야 합니다.")
+        clean = []
+        for i, r in enumerate(rows, 1):
+            msgs = r.get("messages") if isinstance(r, dict) else None
+            if not isinstance(msgs, list) or not msgs:
+                raise HttpError(400, f"{i}번째 대화에 messages가 없습니다.")
+            out = []
+            for mm in msgs:
+                if not isinstance(mm, dict) or mm.get("role") not in ("user", "assistant") \
+                        or not isinstance(mm.get("content"), str) or not mm["content"].strip():
+                    raise HttpError(400, f"{i}번째 대화의 메시지 형식이 틀렸습니다 (role: user/assistant, content: 글).")
+                out.append({"role": mm["role"], "content": mm["content"][:8000]})
+            if out[0]["role"] != "user" or not any(x["role"] == "assistant" for x in out):
+                raise HttpError(400, f"{i}번째 대화는 사용자 말로 시작하고 답변이 있어야 합니다.")
+            item = {"messages": out}
+            if isinstance(r.get("system"), str) and r["system"].strip():
+                item["system"] = r["system"][:2000]
+            clean.append(item)
+        path = app.cfg.datasets_dir / "sft.jsonl"
+        version = None
+        if path.is_file():
+            vdir = app.cfg.datasets_dir / "sft-versions"
+            vdir.mkdir(exist_ok=True)
+            version = f"sft-{datetime.now().strftime('%Y%m%d-%H%M%S')}.jsonl"
+            shutil.copy2(path, vdir / version)
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            for item in clean:
+                f.write(json.dumps(item, ensure_ascii=False) + "\n")
+        os.replace(tmp, path)
+        app.db.audit(actor(h, role), "sft_data", {"dialogs": len(clean), "previous_version": version})
+        return {"saved": len(clean), "previous_version": version}
+
+    @route("POST", "/api/train/slm-sft", "admin")
+    def train_slm_sft(h, m, body, role):
+        need_pkgs("torch")
+        p = train_params(body)
+        app.plan_slm_sft(p)
+        store_normalized(p, ("device",))
+        return {"job_id": app.jobs.submit("train_slm_sft", p, role)}
 
     @route("POST", "/api/chat/build", "admin")
     def chat_build(h, m, body, role):

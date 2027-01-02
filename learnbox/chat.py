@@ -78,6 +78,17 @@ def check_persona(value: dict, prefix: str = "chatbot") -> dict:
             out[k] = v.strip()
         elif k in ("use_context",):
             out[k] = bool(v)
+        elif k == "generation":           # 자체 언어 모델 생성 설정 (learnbox.slm.GenConfig 범위로 검사)
+            if not isinstance(v, dict):
+                raise ValueError(f"'{prefix}.generation'은 객체여야 합니다.")
+            from .slm import GenConfig
+            bad = [x for x in v if x not in GenConfig.FIELDS and x != "stop"]
+            if bad:
+                raise ValueError(f"알 수 없는 생성 설정입니다: {', '.join(bad)}")
+            try:
+                out[k] = {x: y for x, y in GenConfig(**v).to_dict().items() if x in v}
+            except (TypeError, ValueError):
+                raise ValueError(f"'{prefix}.generation' 값이 올바르지 않습니다.") from None
         elif k in ("max_history", "max_new_tokens"):
             try:
                 n = int(v)

@@ -40,8 +40,12 @@ DEFAULTS: dict = {
     "slm_training": {
         "preset": "slm-5m",   # slm-5m(약 650만) | slm-10m(약 960만) | slm-20m(약 2,100만)
         "vocab_size": 8192, "epochs": 1.0, "batch_size": 16, "grad_accum": 4, "lr": 3e-4,
-        "eval_every": 500, "checkpoint_minutes": 10,
+        "eval_every": 500, "checkpoint_minutes": 10, "checkpoint_steps": 0, "early_stop_patience": 0,
+        "grad_checkpointing": False,
     },
+    # 자체 언어 모델 대화 학습(SFT). replay_ratio: 사전 학습 자료 복습 비율(망각 방지), train_layers: 위쪽 N층만(0=전체)
+    "slm_sft": {"epochs": 3.0, "lr": 1e-4, "batch_size": 8, "grad_accum": 2, "replay_ratio": 0.2, "train_layers": 0,
+                "use_chat": True, "use_sft": True, "use_docs": True, "docs_limit": 3000, "early_stop_patience": 3},
     "tiny_training": {
         "preset": "auto",  # auto | nano | mini | small | base | large | custom
         "d_model": 0, "n_layer": 0, "n_head": 0, "seq_len": 0, "vocab_size": 0,  # 0이면 preset 값 사용
@@ -91,6 +95,9 @@ DEFAULTS: dict = {
         "use_context": True,     # 대화할 때 학습한 자료를 찾아 참고
         "max_history": 12,       # 모델에 보내는 이전 대화 메시지 수
         "max_new_tokens": 256,
+        # 자체 언어 모델(SLM) 생성 설정: temperature(0=Greedy) · top_k · top_p · min_p · typical_p ·
+        # repetition/frequency/presence_penalty · max_new · min_new · num_beams(>1=Beam Search) · no_repeat_ngram · stop
+        "generation": {"max_new": 200, "temperature": 0.7, "top_k": 40, "top_p": 0.9, "repetition_penalty": 1.1},
     },
     # 온라인 모델 (Claude API). 검색된 자료 일부가 Anthropic API로 전송된다.
     "online": {

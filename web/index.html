@@ -149,16 +149,47 @@
       <div class="row wrap gap chat-head">
         <h3 id="chat-title">대화</h3>
         <label class="inline"><input type="checkbox" id="chat-context" checked> 학습 자료 참고</label>
-        <select id="chat-model" aria-label="LoRA 모델"><option value="">가장 최근 LoRA 모델</option></select>
+        <select id="chat-engine" aria-label="대화 엔진">
+          <option value="lora">LoRA (Qwen)</option>
+          <option value="slm">자체 언어 모델 (외부 AI 없음)</option>
+        </select>
+        <select id="chat-model" aria-label="모델"><option value="">가장 최근 모델</option></select>
         <button type="button" id="chat-new" class="secondary">새 대화</button>
       </div>
       <p id="chat-note" class="muted small"></p>
+      <details id="chat-gen" class="small" hidden>
+        <summary>생성 설정 (자체 언어 모델)</summary>
+        <div class="grid2">
+          <label>Temperature (0=Greedy) <input id="g-temperature" type="number" min="0" max="5" step="0.05" value="0.7"></label>
+          <label>최대 생성 토큰 <input id="g-max_new" type="number" min="1" max="4096" step="1" value="200"></label>
+          <label>Top-K <input id="g-top_k" type="number" min="0" step="1" value="40"></label>
+          <label>Top-P <input id="g-top_p" type="number" min="0" max="1" step="0.01" value="0.9"></label>
+          <label>Min-P <input id="g-min_p" type="number" min="0" max="1" step="0.01" value="0"></label>
+          <label>Typical <input id="g-typical_p" type="number" min="0" max="1" step="0.01" value="1"></label>
+          <label>반복 벌점 <input id="g-repetition_penalty" type="number" min="1" max="3" step="0.05" value="1.1"></label>
+          <label>빈도 벌점 <input id="g-frequency_penalty" type="number" min="0" max="2" step="0.05" value="0"></label>
+          <label>존재 벌점 <input id="g-presence_penalty" type="number" min="0" max="2" step="0.05" value="0"></label>
+          <label>Beam 수 (1=끔) <input id="g-num_beams" type="number" min="1" max="8" step="1" value="1"></label>
+          <label>최소 생성 토큰 <input id="g-min_new" type="number" min="0" max="4096" step="1" value="0"></label>
+          <label>같은 n-gram 금지 (0=끔) <input id="g-no_repeat_ngram" type="number" min="0" max="20" step="1" value="0"></label>
+        </div>
+        <label>종료 문자열 (쉼표로 구분) <input id="g-stop" placeholder="예: 질문:, ###"></label>
+        <label>시스템 프롬프트 (비우면 챗봇 이름·말투 사용) <textarea id="g-system" rows="2" maxlength="2000"></textarea></label>
+      </details>
       <div id="chat-log" class="chat-log" aria-live="polite"></div>
+      <div class="row wrap gap" id="chat-actions">
+        <button type="button" id="chat-stop" class="secondary small" hidden>생성 중단</button>
+        <button type="button" id="chat-regen" class="secondary small" hidden>답변 다시 만들기</button>
+        <button type="button" id="chat-continue" class="secondary small" hidden>이어서 생성</button>
+        <button type="button" id="chat-copy" class="secondary small" hidden>마지막 답변 복사</button>
+        <button type="button" id="chat-export" class="secondary small" hidden>대화 내보내기</button>
+        <span id="chat-stats" class="muted small"></span>
+      </div>
       <form id="chat-form" class="chat-form">
         <textarea id="chat-input" rows="2" maxlength="4000" placeholder="메시지를 입력하세요 (Enter 보내기, Shift+Enter 줄바꿈)" aria-label="메시지"></textarea>
         <button type="submit" id="chat-send">보내기</button>
       </form>
-      <p class="muted small">대화는 이 화면에만 남고 서버에 저장하지 않습니다. 답변은 로컬 LoRA 모델이 만듭니다 (CPU에서는 느릴 수 있습니다).</p>
+      <p class="muted small">대화는 이 기기(브라우저)에만 저장하고 서버에는 남기지 않습니다. 답변은 이 PC의 LoRA 모델 또는 자체 언어 모델이 만듭니다 (CPU에서는 느릴 수 있습니다).</p>
     </div>
     <div class="card admin-only">
       <h3>챗봇 이름·말투</h3>
@@ -472,11 +503,39 @@
           <label>누적 단계 <input id="slm-accum" type="number" min="1" max="256" step="1" value="4"></label>
           <label>문맥 길이 <input id="slm-seq" type="number" min="32" max="4096" step="32" value="512"></label>
           <label>어휘 크기 <input id="slm-vocab" type="number" min="512" max="65535" step="512" value="8192"></label>
+          <label>목표 파라미터 (자동 구조, 비우면 크기 사용) <input id="slm-target" type="number" min="200000" step="100000" placeholder="예: 8000000"></label>
+          <label>Early Stopping (검증 N번, 0=끔) <input id="slm-early" type="number" min="0" max="1000" step="1" value="0"></label>
+          <label>Sliding Window (0=전체) <input id="slm-window" type="number" min="0" max="4096" step="32" value="0"></label>
+          <label>최대 학습 토큰 (비우면 Epoch만) <input id="slm-maxtok" type="number" min="0" step="1000000"></label>
         </div>
+        <label>이어서 사전 학습 (지속 사전 학습)
+          <select id="slm-init"><option value="">새로 학습 (무작위 가중치)</option></select>
+        </label>
+        <label class="inline"><input type="checkbox" id="slm-gckpt"> Gradient Checkpointing (메모리 절약, 느려짐)</label>
         <label>장치
           <select id="slm-device"><option value="auto">자동</option><option value="cuda">GPU</option><option value="tpu">TPU</option><option value="xpu">Intel Arc</option><option value="mps">Mac</option><option value="cpu">CPU</option></select>
         </label>
         <button type="submit" id="slm-start">자체 언어 모델 학습 시작</button>
+      </form>
+    </div>
+
+    <div class="card admin-only" id="slm-sft-card">
+      <h3>자체 언어 모델 대화 학습 (SFT)</h3>
+      <p class="muted small">학습한 자체 언어 모델에 대화를 가르칩니다. 외부 AI 없이 만든 데이터만 씁니다: 챗봇 이름·말투 정체성 대화, 직접 쓴 대화(sft.jsonl), 문서 제목·첫 문단으로 만든 규칙 합성 대화. 답변 부분만 학습하고, 사전 학습 자료를 섞어 복습해 기존 지식 망각을 줄입니다. 검증 손실이 가장 낮은 가중치를 저장합니다.</p>
+      <form id="slm-sft-form">
+        <label>바탕 모델 <select id="sft-base"><option value="">가장 최근 자체 언어 모델</option></select></label>
+        <div class="grid2">
+          <label>Epoch <input id="sft-epochs" type="number" min="0.1" max="100" step="0.5" value="3"></label>
+          <label>학습률 <input id="sft-lr" type="number" min="0.000001" step="0.00001" value="0.0001"></label>
+          <label>배치 크기 <input id="sft-batch" type="number" min="1" max="1024" step="1" value="8"></label>
+          <label>복습 비율 (0~1) <input id="sft-replay" type="number" min="0" max="1" step="0.05" value="0.2"></label>
+          <label>위쪽 N층만 학습 (0=전체) <input id="sft-layers" type="number" min="0" max="48" step="1" value="0"></label>
+        </div>
+        <label class="inline"><input type="checkbox" id="sft-docs" checked> 문서 기반 합성 대화 사용</label>
+        <label>장치
+          <select id="sft-device"><option value="auto">자동</option><option value="cuda">GPU</option><option value="tpu">TPU</option><option value="xpu">Intel Arc</option><option value="mps">Mac</option><option value="cpu">CPU</option></select>
+        </label>
+        <button type="submit">대화 학습 시작</button>
       </form>
     </div>
 

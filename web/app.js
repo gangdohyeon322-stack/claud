@@ -1660,6 +1660,7 @@ function fillResumeSelects() {
   };
   mk("tiny", "#tiny-resume");
   mk("lora", "#lora-resume");
+  fillSlmSelects();
   onResumeChange("tiny", true);
   onResumeChange("lora", true);
 }
@@ -1731,10 +1732,42 @@ $("#slm-form").addEventListener("submit", async (e) => {
   if (lr > 0) body.lr = lr;
   if (seq) body.seq_len = seq;
   if (vocab) body.vocab_size = vocab;
+  const target = intVal("#slm-target"), early = intVal("#slm-early"), win = intVal("#slm-window"), maxtok = intVal("#slm-maxtok");
+  if (target) body.target_params = target;
+  if (early) body.early_stop_patience = early;
+  if (win) body.window = win;
+  if (maxtok) body.max_tokens = maxtok;
+  if ($("#slm-init").value) body.init_from_model_id = Number($("#slm-init").value);
+  if ($("#slm-gckpt").checked) body.grad_checkpointing = true;
   const dev = selDevice("#slm-device");
   if (dev) body.device = dev;
   try { const r = await post("/api/train/slm", body); jobToast(`자체 언어 모델 학습 작업 #${r.job_id} 시작.`); } catch (err) { toast(err.message, 7000); }
 });
+$("#slm-sft-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = { use_docs: $("#sft-docs").checked };
+  const base = $("#sft-base").value;
+  if (base) body.base_model_id = Number(base);
+  const ep = Number($("#sft-epochs").value), lr = Number($("#sft-lr").value), batch = intVal("#sft-batch");
+  if (ep > 0) body.epochs = ep;
+  if (lr > 0) body.lr = lr;
+  if (batch) body.batch_size = batch;
+  if ($("#sft-replay").value !== "") body.replay_ratio = Number($("#sft-replay").value);
+  const layers = intVal("#sft-layers");
+  if (layers) body.train_layers = layers;
+  const dev = selDevice("#sft-device");
+  if (dev) body.device = dev;
+  try { const r = await post("/api/train/slm-sft", body); jobToast(`자체 언어 모델 대화 학습 작업 #${r.job_id} 시작.`); } catch (err) { toast(err.message, 7000); }
+});
+function fillSlmSelects() {
+  const list = S.models.filter((m) => m.kind === "slm");
+  for (const [sel, first] of [["#sft-base", "가장 최근 자체 언어 모델"], ["#slm-init", "새로 학습 (무작위 가중치)"]]) {
+    const el = $(sel); if (!el) continue;
+    const cur = el.value;
+    el.innerHTML = `<option value="">${first}</option>` + list.map((m) => `<option value="${num(m.id)}">#${num(m.id)} ${esc(m.name)}${(m.info || {}).stage === "sft" ? " · 대화" : ""}</option>`).join("");
+    if ([...el.options].some((o) => o.value === cur)) el.value = cur;
+  }
+}
 $("#lora-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const base = loraBase();
@@ -1776,7 +1809,7 @@ $("#qa-btn").addEventListener("click", async () => {
 
 // ---------------- 대화 (docs/PRD-chatbot.md) ----------------
 // 대화 기록은 이 화면 메모리에만 둔다(서버에 저장하지 않음). 보낼 때마다 지금까지의 대화를 함께 보낸다.
-const CHAT = { msgs: [], info: null, busy: false, ctxTouched: false };
+const CHAT = { msgs: [], info: null, busy: false, ctxTouched: false, engine: store("lb_chat_engine") || "lora", ctrl: null, stats: null };
 function chatName() { return ((CHAT.info || {}).persona || {}).name || "LearnBox"; }
 // 조사: 마지막 한글 글자에 받침이 있으면 a, 없으면 b ('하늘과', 'LearnBox와'). learnbox/chat.py josa와 같은 규칙
 function josa(w, a, b) {
@@ -1788,18 +1821,55 @@ async function loadChat() {
   const i = CHAT.info, p = i.persona || {}, models = i.models || [];
   $("#chat-title").textContent = `${josa(chatName(), "과", "와")} 대화`;
   if (!CHAT.ctxTouched) $("#chat-context").checked = !!i.use_context;
-  const sel = $("#chat-model"), cur = sel.value;
-  sel.innerHTML = '<option value="">가장 최근 LoRA 모델</option>' +
-    models.map((m) => `<option value="${esc(m.id)}">#${esc(m.id)} ${esc(m.name)}</option>`).join("");
-  if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  fillChatModels();
   const ds = i.dataset || {};
-  $("#chat-note").textContent = !models.length
-    ? "LoRA 모델이 없습니다. [학습] 탭에서 LoRA 모델을 먼저 학습하세요."
+  const slmEngine = CHAT.engine === "slm";
+  const list = chatModels();
+  $("#chat-note").textContent = !list.length
+    ? (slmEngine ? "자체 언어 모델이 없습니다. [학습] 탭에서 자체 언어 모델을 학습하고 대화 학습(SFT)을 하세요."
+      : "LoRA 모델이 없습니다. [학습] 탭에서 LoRA 모델을 먼저 학습하세요.")
+    : slmEngine ? (list.some((m) => m.stage === "sft") ? "자체 언어 모델은 외부 AI·검색 없이 모델만으로 답합니다. 사실이 아닐 수 있습니다."
+      : "대화 학습(SFT)을 하지 않은 모델은 대화 대신 이어 쓰기만 합니다. [학습] 탭에서 대화 학습을 하세요.")
     : ds.exists ? "" : "이름·말투를 모델에 학습시키려면 [학습] 탭에서 '대화 학습 데이터 만들기' 후 LoRA를 학습하세요.";
   setVal("#cp-name", p.name); setVal("#cp-intro", p.intro); setVal("#cp-style", p.style); setVal("#cp-extra", p.extra || "");
   const di = $("#chat-ds-info");
   if (di) di.textContent = ds.exists ? `대화 학습 데이터: ${fmtNum(ds.dialogs)}개 (이름 ${chatName()})` : "대화 학습 데이터가 아직 없습니다.";
   renderChat();
+}
+function chatModels() {
+  const models = ((CHAT.info || {}).models) || [];
+  return models.filter((m) => (CHAT.engine === "slm" ? m.kind === "slm" : m.kind !== "slm"));
+}
+function fillChatModels() {
+  const sel = $("#chat-model"), cur = sel.value;
+  const list = chatModels();
+  sel.innerHTML = `<option value="">가장 최근 ${CHAT.engine === "slm" ? "자체 언어" : "LoRA"} 모델</option>` +
+    list.map((m) => `<option value="${esc(m.id)}">#${esc(m.id)} ${esc(m.name)}${m.stage === "sft" ? " · 대화" : ""}</option>`).join("");
+  if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  $("#chat-engine").value = CHAT.engine;
+  $("#chat-gen").hidden = CHAT.engine !== "slm";
+  $("#chat-context").closest("label").hidden = CHAT.engine === "slm";
+}
+function genSettings() {
+  const out = {};
+  ["temperature", "max_new", "top_k", "top_p", "min_p", "typical_p", "repetition_penalty", "frequency_penalty",
+   "presence_penalty", "num_beams", "min_new", "no_repeat_ngram"].forEach((k) => {
+    const el = $("#g-" + k);
+    if (el && el.value !== "" && Number.isFinite(Number(el.value))) out[k] = Number(el.value);
+  });
+  const stop = $("#g-stop").value.split(",").map((x) => x.trim()).filter(Boolean);
+  if (stop.length) out.stop = stop;
+  const sys = $("#g-system").value.trim();
+  if (sys) out.system = sys;
+  return out;
+}
+// 답변 안의 ``` 코드 블록과 `인라인 코드`를 보기 좋게 (그 밖은 글 그대로)
+function mdLite(text) {
+  const parts = String(text || "").split(/```/);
+  return parts.map((p, i) => {
+    if (i % 2) { const nl = p.indexOf("\n"); const code = nl >= 0 && /^[\w+-]*$/.test(p.slice(0, nl)) ? p.slice(nl + 1) : p; return `<pre class="code"><code>${esc(code)}</code></pre>`; }
+    return esc(p).replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>");
+  }).join("");
 }
 function chatText(text, n) {
   return esc(text).replace(/\[(\d{1,3})\]/g, (m, d) => (Number(d) >= 1 && Number(d) <= n ? `<sup class="cite">[${d}]</sup>` : m))
@@ -1815,16 +1885,91 @@ function renderChat() {
     const used = srcs.map((s, i) => [s, i + 1]).filter(([, n]) => cited.has(n));
     const srcHtml = used.length ? `<ol class="srcs small">${used.map(([s, n]) => `<li><span class="n">[${n}]</span>${docButton(s)}</li>`).join("")}</ol>` : "";
     return `<div class="bubble ${m.role === "user" ? "user" : "assistant"}"><div class="who">${m.role === "user" ? "나" : esc(name)}</div>
-      <div class="text">${m.role === "user" ? esc(m.content).replace(/\n/g, "<br>") : chatText(m.content, srcs.length)}</div>${srcHtml}</div>`;
+      <div class="text">${m.role === "user" ? esc(m.content).replace(/\n/g, "<br>") : m.engine === "slm" ? mdLite(m.content) + (m.streaming ? '<span class="spinner" aria-hidden="true"></span>' : "") : chatText(m.content, srcs.length)}</div>${srcHtml}</div>`;
   });
   if (!rows.length) rows.push(`<p class="muted">${esc(name)}에게 말을 걸어 보세요. 예: "안녕 넌 누구야"</p>`);   // '에게'는 받침과 무관
-  if (CHAT.busy) rows.push(`<div class="bubble assistant pending"><span class="spinner" aria-hidden="true"></span>답변을 만드는 중…</div>`);
+  if (CHAT.busy && !CHAT.ctrl) rows.push(`<div class="bubble assistant pending"><span class="spinner" aria-hidden="true"></span>답변을 만드는 중…</div>`);
   log.innerHTML = rows.join("");
   log.scrollTop = log.scrollHeight;
   $("#chat-send").disabled = CHAT.busy;
+  const last = CHAT.msgs[CHAT.msgs.length - 1];
+  const hasAns = !!(last && last.role === "assistant");
+  $("#chat-stop").hidden = !CHAT.ctrl;
+  $("#chat-regen").hidden = CHAT.busy || !hasAns;
+  $("#chat-continue").hidden = CHAT.busy || !hasAns || last.engine !== "slm";
+  $("#chat-copy").hidden = CHAT.busy || !hasAns;
+  $("#chat-export").hidden = CHAT.busy || !CHAT.msgs.length;
+  const st = CHAT.stats;
+  $("#chat-stats").textContent = st && st.tokens != null ? `${st.tokens}토큰 · ${st.tokens_per_sec}토큰/초 · 첫 토큰 ${st.first_token_sec ?? "-"}초${st.finish_reason === "repeat" ? " · 반복 감지로 멈춤" : ""}${st.trimmed ? " · 앞 대화 일부 생략" : ""}` : "";
 }
+// 자체 언어 모델: 실시간 스트리밍 (NDJSON). 중단 버튼은 요청을 끊는다.
+async function streamChat(body, target) {
+  const ctrl = new AbortController();
+  CHAT.ctrl = ctrl;
+  const headers = { "Content-Type": "application/json" };
+  if (S.token) headers.Authorization = "Bearer " + S.token;
+  try {
+    const r = await fetch("/api/chat/stream", { method: "POST", headers, body: JSON.stringify(body), signal: ctrl.signal, cache: "no-store" });
+    if (!r.ok) { let m = `오류 ${r.status}`; try { m = (await r.json()).error || m; } catch (e) { /* 본문 없음 */ } throw new Error(m); }
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        const ev = JSON.parse(line);
+        if (ev.error) throw new Error(ev.error);
+        if (ev.delta) { target.content += ev.delta; renderChat(); }
+        if (ev.done) { if (typeof ev.text === "string") target.content = (target.prefix || "") + ev.text; CHAT.stats = ev; }
+      }
+    }
+  } catch (e) {
+    if (!(e && e.name === "AbortError")) throw e;
+  } finally {
+    CHAT.ctrl = null;
+    target.streaming = false;
+  }
+}
+async function slmReply(cont) {
+  const msgs = CHAT.msgs.map((m) => ({ role: m.role, content: m.content }));
+  let target;
+  if (cont) {                              // 이어서 생성: 마지막 답변 뒤에 계속 쓰게 한다
+    target = CHAT.msgs[CHAT.msgs.length - 1];
+    target.prefix = target.content;
+    msgs.push({ role: "user", content: "계속 이어서 써 줘." });
+  } else {
+    target = { role: "assistant", content: "", engine: "slm", streaming: true };
+    CHAT.msgs.push(target);
+  }
+  target.streaming = true;
+  const body = { messages: msgs, engine: "slm", ...genSettings() };
+  const mid = $("#chat-model").value;
+  if (mid) body.model_id = Number(mid);
+  CHAT.busy = true; CHAT.stats = null;
+  renderChat();
+  try { await streamChat(body, target); }
+  catch (e) {
+    if (!cont) CHAT.msgs.pop();
+    toast(e.message, 6000);
+    return false;
+  } finally { CHAT.busy = false; renderChat(); }
+  if (cont && target.prefix != null) { const add = target.content.slice(target.prefix.length); target.content = target.prefix + (add && !/^\s/.test(add) ? " " : "") + add; delete target.prefix; }
+  if (!target.content) target.content = "(답변을 만들지 못했습니다)";
+  saveChatHistory();
+  return true;
+}
+function saveChatHistory() { try { localStorage.setItem("lb_chat_msgs", JSON.stringify(CHAT.msgs.slice(-60).map((m) => ({ role: m.role, content: m.content, engine: m.engine })))); } catch (e) { /* 저장 공간 부족 */ } }
 async function sendChat(text) {
   CHAT.msgs.push({ role: "user", content: text });
+  if (CHAT.engine === "slm") {
+    const ok = await slmReply(false);
+    if (!ok) { CHAT.msgs.pop(); $("#chat-input").value = text; renderChat(); }
+    return;
+  }
   CHAT.busy = true;
   renderChat();
   const body = { messages: CHAT.msgs.map((m) => ({ role: m.role, content: m.content })), use_context: $("#chat-context").checked };
@@ -1852,7 +1997,33 @@ $("#chat-form").addEventListener("submit", (e) => {
 $("#chat-input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#chat-form").requestSubmit(); }
 });
-$("#chat-new").addEventListener("click", () => { if (CHAT.busy) return; CHAT.msgs = []; renderChat(); $("#chat-input").focus(); });
+$("#chat-new").addEventListener("click", () => { if (CHAT.busy) return; CHAT.msgs = []; CHAT.stats = null; saveChatHistory(); renderChat(); $("#chat-input").focus(); });
+$("#chat-engine").addEventListener("change", (e) => { CHAT.engine = e.target.value; store("lb_chat_engine", CHAT.engine); loadChat(); });
+$("#chat-stop").addEventListener("click", () => { if (CHAT.ctrl) CHAT.ctrl.abort(); });
+$("#chat-regen").addEventListener("click", async () => {
+  if (CHAT.busy) return;
+  const last = CHAT.msgs[CHAT.msgs.length - 1];
+  if (!last || last.role !== "assistant") return;
+  CHAT.msgs.pop();
+  const q = CHAT.msgs.pop();
+  if (q && q.role === "user") sendChat(q.content);
+});
+$("#chat-continue").addEventListener("click", () => { if (!CHAT.busy) slmReply(true); });
+$("#chat-copy").addEventListener("click", async () => {
+  const last = [...CHAT.msgs].reverse().find((m) => m.role === "assistant");
+  if (!last) return;
+  try { await navigator.clipboard.writeText(last.content); toast("복사했습니다."); } catch (e) { toast("복사하지 못했습니다."); }
+});
+$("#chat-export").addEventListener("click", () => {
+  const name = chatName();
+  const md = CHAT.msgs.map((m) => `**${m.role === "user" ? "나" : name}**\n\n${m.content}\n`).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
+  a.download = `대화-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+try { const saved = JSON.parse(localStorage.getItem("lb_chat_msgs") || "[]"); if (Array.isArray(saved)) CHAT.msgs = saved.filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string"); } catch (e) { /* 무시 */ }
 $("#chat-context").addEventListener("change", () => { CHAT.ctxTouched = true; });
 $("#persona-form").addEventListener("submit", async (e) => {
   e.preventDefault();

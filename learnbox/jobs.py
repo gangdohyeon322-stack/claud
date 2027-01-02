@@ -22,6 +22,7 @@ LANES = {
     "train_tiny": "heavy",
     "train_lora": "heavy",
     "train_slm": "heavy",
+    "train_slm_sft": "heavy",
     "autolearn_train": "heavy",
     "finalize_learning": "heavy",
     "export": "heavy",

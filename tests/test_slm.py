@@ -192,3 +192,246 @@ class TestAppJob(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAS_TORCH, "torch 필요")
+class TestModelFeatures(unittest.TestCase):
+    def small(self, **kw):
+        a = {"d_model": 64, "n_layer": 2, "n_head": 4, "n_kv_head": 2, "seq_len": 32, "vocab_size": 300}
+        a.update(kw)
+        return slm.resolve_arch("slm-5m", a)
+
+    def test_kv_cache_matches_full(self):
+        import torch
+        for window in (0, 8):
+            m = slm.build_model(self.small(window=window)).eval()
+            ids = torch.randint(0, 300, (1, 20))
+            full = m(ids)[0]
+            lg, _, cache = m(ids[:, :12])
+            outs = [lg[0, -1]]
+            for i in range(12, 20):
+                o, _, cache = m(ids[:, i:i + 1], cache=cache, pos=i)
+                outs.append(o[0, -1])
+            for k in range(9):
+                self.assertLess((full[0, 11 + k] - outs[k]).abs().max().item(), 1e-4)
+
+    def test_qk_norm_params_and_old_arch(self):
+        a = self.small()
+        self.assertEqual(a["qk_norm"], 1)
+        m = slm.build_model(a)
+        self.assertEqual(sum(p.numel() for p in m.parameters()), slm.count_params(a))
+        old = {k: a[k] for k in slm.ARCH_KEYS}          # 예전 모델(선택 키 없음)
+        self.assertEqual(slm.full_arch(old)["qk_norm"], 0)
+        slm.build_model(old)
+
+    def test_auto_arch(self):
+        for target in (1_000_000, 5_000_000, 20_000_000):
+            a = slm.auto_arch(target)
+            p = slm.count_params(a)
+            self.assertTrue(target * 0.6 < p < target * 1.6, (target, p, a))
+            slm.check_arch(a)
+
+    def test_resize_vocab(self):
+        import torch
+        m = slm.build_model(self.small())
+        w = m.emb.weight.detach().clone()
+        m.resize_vocab(310)
+        self.assertEqual(m.emb.weight.shape[0], 310)
+        self.assertTrue(torch.equal(m.emb.weight[:300], w))
+        self.assertIs(m.head.weight, m.emb.weight)
+
+
+@unittest.skipUnless(HAS_TORCH, "torch 필요")
+class TestGeneration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import torch
+        torch.manual_seed(0)
+        cls.tok = bpe.train(corpus(60), 400)
+        a = slm.resolve_arch("slm-5m", {"d_model": 64, "n_layer": 2, "n_head": 4, "n_kv_head": 2, "seq_len": 64,
+                                        "vocab_size": cls.tok.get_vocab_size()})
+        cls.model = slm.build_model(a).eval()
+
+    def gen(self, **kw):
+        return slm.generate_text(self.model, self.tok, "인공지능은", slm.GenConfig(**kw))
+
+    def test_greedy_deterministic(self):
+        a, b = self.gen(temperature=0, max_new=20), self.gen(temperature=0, max_new=20)
+        self.assertEqual(a["text"], b["text"])
+        self.assertIn("tokens_per_sec", a["stats"])
+        self.assertIn("first_token_sec", a["stats"])
+
+    def test_seeded_sampling_options(self):
+        for kw in ({"top_p": 0.5}, {"min_p": 0.2}, {"typical_p": 0.5}, {"frequency_penalty": 1.0},
+                   {"presence_penalty": 1.0}, {"repetition_penalty": 2.0}, {"no_repeat_ngram": 2}):
+            a = self.gen(seed=3, max_new=15, **kw)
+            b = self.gen(seed=3, max_new=15, **kw)
+            self.assertEqual(a["text"], b["text"], kw)
+
+    def test_min_new_and_stop_string(self):
+        r = self.gen(seed=1, max_new=30, min_new=30, repetition_penalty=1.0)
+        self.assertGreaterEqual(r["stats"]["tokens"], 1)
+        text = self.gen(seed=1, max_new=30)["text"]
+        if len(text) > 3:
+            stop = text[2:4]
+            r = self.gen(seed=1, max_new=30, stop=[stop])
+            self.assertNotIn(stop, r["text"])
+
+    def test_beam_search(self):
+        r = self.gen(num_beams=3, max_new=10)
+        self.assertEqual(r["stats"]["finish_reason"], "beam")
+
+    def test_stream_pieces_join(self):
+        cfg = slm.GenConfig(seed=5, max_new=25)
+        ids = self.tok.encode("오늘은")
+        pieces, last = [], None
+        for p, st in slm.generate_stream(self.model, self.tok, ids, cfg):
+            if st.get("done"):
+                last = st
+            else:
+                pieces.append(p)
+        self.assertEqual("".join(pieces), last["text"])
+
+    def test_repeat_detection(self):
+        self.assertTrue(slm._repeating([1, 2, 3, 4, 5, 6] * 3))
+        self.assertFalse(slm._repeating(list(range(30))))
+
+
+@unittest.skipUnless(HAS_TORCH, "torch 필요")
+class TestTrainingExtras(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.data = slm.prepare(corpus(300), cls.tmp / "ds", vocab_size=500)
+        cls.arch = slm.resolve_arch("slm-5m", {"d_model": 64, "n_layer": 2, "n_head": 4, "n_kv_head": 2,
+                                               "seq_len": 64, "vocab_size": 500})
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_checkpoint_sha_and_corrupt_fallback(self):
+        ck = self.tmp / "ck"
+        calls = {"n": 0}
+
+        class Stop(Exception):
+            pass
+
+        def cancel():
+            calls["n"] += 1
+            if calls["n"] > 6:
+                raise Stop()
+
+        with self.assertRaises(Stop):
+            slm.train(self.data["dir"], self.tmp / "m", self.arch, epochs=2, batch_size=8, grad_accum=1,
+                      eval_batches=2, checkpoint_dir=ck, checkpoint_steps=3, check_cancel=cancel)
+        meta = slm.read_checkpoint_meta(ck)
+        self.assertEqual(meta["step"], 6)
+        self.assertEqual(meta["sha256"], slm.sha256_file(ck / "checkpoint.pt"))
+        self.assertEqual(meta["prev"]["step"], 3)
+        with open(ck / "checkpoint.pt", "r+b") as f:       # 손상시키기
+            f.seek(100)
+            f.write(b"\0" * 64)
+        st, note = slm.load_checkpoint(ck)
+        self.assertEqual(st["step"], 3)
+        self.assertIn("손상", note)
+
+    def test_best_weights_and_sha(self):
+        out = self.tmp / "best"
+        info = slm.train(self.data["dir"], out, self.arch, epochs=1, batch_size=8, grad_accum=1, eval_every=5,
+                         eval_batches=2, early_stop_patience=100)
+        self.assertIsNotNone(info["best_step"])
+        self.assertEqual(info["sha256"]["model.pt"], slm.sha256_file(out / "model.pt"))
+        self.assertFalse(info["init"]["external_weights"])
+        self.assertGreater(info["tokens_per_sec"], 0)
+        with open(out / "model.pt", "ab") as f:
+            f.write(b"x")
+        with self.assertRaises(ValueError):
+            slm.load_weights(out)
+
+    def test_continued_pretraining(self):
+        a = slm.train(self.data["dir"], self.tmp / "p1", self.arch, epochs=0.5, batch_size=8, grad_accum=1,
+                      eval_batches=2)
+        data2 = slm.prepare(corpus(100, seed=9), self.tmp / "ds2", tokenizer_from=self.tmp / "p1")
+        b = slm.train(data2["dir"], self.tmp / "p2", None, epochs=0.5, batch_size=8, grad_accum=1, eval_batches=2,
+                      init_from=self.tmp / "p1")
+        self.assertEqual(b["arch"], a["arch"])
+        self.assertFalse(b["init"]["random_init"])
+
+    def test_monitor(self):
+        mon = slm.TrainMonitor(patience=2, max_bad=3)
+        self.assertTrue(mon.check_loss(1.0))
+        self.assertFalse(mon.check_loss(float("nan")))
+        self.assertFalse(mon.check_loss(float("inf")))
+        with self.assertRaises(RuntimeError):
+            mon.check_loss(float("nan"))
+
+
+@unittest.skipUnless(HAS_TORCH, "torch 필요")
+class TestSFT(unittest.TestCase):
+    def test_encode_dialog_masks_user(self):
+        from learnbox import slm_chat
+        tok = bpe.train(corpus(30), 350)
+        ids, tgt = slm_chat.encode_dialog(tok, [{"role": "user", "content": "안녕"},
+                                                {"role": "assistant", "content": "반가워요"}], system="도우미")
+        self.assertEqual(len(ids), len(tgt))
+        learned = tok.decode([t for t in tgt if t != -100])
+        self.assertEqual(learned, "반가워요")
+        self.assertEqual(tgt[-1], tok.token_to_id("<|end|>"))
+        gen_ids, _ = slm_chat.encode_dialog(tok, [{"role": "user", "content": "안녕"}], for_generation=True)
+        self.assertEqual(gen_ids[-1], tok.token_to_id("<|assistant|>"))
+
+    def test_fit_history(self):
+        from learnbox import slm_chat
+        tok = bpe.train(corpus(30), 350)
+        msgs = []
+        for i in range(20):
+            msgs += [{"role": "user", "content": f"질문 {i} " * 5}, {"role": "assistant", "content": f"답 {i} " * 5}]
+        msgs.append({"role": "user", "content": "마지막"})
+        kept = slm_chat.fit_history(tok, msgs, None, 60)
+        self.assertEqual(kept[-1]["content"], "마지막")
+        self.assertLess(len(kept), len(msgs))
+
+    def test_quality_filter_and_doc_dialogs(self):
+        from learnbox import slm_chat
+        rows, st = slm_chat.quality_filter([
+            {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "좋아요"}]},
+            {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "좋아요"}]},
+            {"messages": [{"role": "user", "content": "b"}, {"role": "assistant", "content": ""}]},
+            {"messages": [{"role": "user", "content": "같음"}, {"role": "assistant", "content": "같음"}]}])
+        self.assertEqual((len(rows), st["duplicate"], st["empty"], st["echo"]), (1, 1, 1, 1))
+        d = slm_chat.doc_dialogs([{"title": "광합성", "text": "광합성은 식물이 빛 에너지를 이용해 양분을 만드는 과정이다. " * 4}])
+        self.assertEqual(len(d), 1)
+        self.assertIn("광합성", d[0]["messages"][0]["content"])
+
+    def test_app_sft_and_chat(self):
+        from learnbox.app import App
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            app = App(tmp / "data")
+            r = random.Random(1)
+            for i, t in enumerate(corpus(150)):
+                app.db.add_document(f"file://d{i}", r.choice(WORDS) + f" {i}", t, "file")
+            p = {"vocab_size": 512, "d_model": 64, "n_layer": 2, "n_head": 4, "n_kv_head": 2, "seq_len": 128,
+                 "batch_size": 8, "grad_accum": 1, "epochs": 1, "device": "cpu"}
+            job = app.jobs.run_inline("train_slm", p)
+            self.assertEqual(job["status"], "done", job.get("message"))
+            job = app.jobs.run_inline("train_slm_sft", {"epochs": 1, "batch_size": 4, "grad_accum": 1,
+                                                        "device": "cpu", "replay_ratio": 0.5, "train_layers": 1})
+            self.assertEqual(job["status"], "done", job.get("message"))
+            res = job["result"]
+            self.assertEqual(res["stage"], "sft")
+            self.assertGreater(res["dialogs"]["train"], 0)
+            self.assertGreater(res["replay_ratio"], 0)
+            ans = app.chat([{"role": "user", "content": "안녕하세요"}], "slm", None, None, {"temperature": 0})
+            self.assertEqual(ans["engine"], "slm")
+            self.assertIsInstance(ans["answer"], str)
+            self.assertEqual(ans["sources"], [])
+            from learnbox import slm_chat
+            _, model, tok, msgs, system, cfg = app.slm_chat_prepare([{"role": "user", "content": "안녕"}])
+            last = [st for _, st in slm_chat.chat_stream(model, tok, msgs, system, cfg)][-1]
+            self.assertTrue(last["done"])
+            with self.assertRaises(ValueError):
+                app.plan_slm_sft({"replay_ratio": 2})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

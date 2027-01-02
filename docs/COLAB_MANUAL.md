@@ -525,6 +525,15 @@ c.update({'lora_training': {'qlora': False}})
 - 판단: 모델 카드의 **검증 손실(전 → 후)**과 **테스트 손실**, 예시 생성을 비교합니다. slm-10m의 검증 손실이 slm-5m보다 낮을 때만 키웁니다.
 - 7,800만 자(토큰 약 2,000만~5,000만)는 T4에서 slm-5m 1 Epoch가 수십 분 안팎입니다. 시간은 [작업] 탭의 남은 시간을 보세요.
 
+### 7-3-4. 자체 언어 모델 대화 학습(SFT)과 대화
+
+순서: 7-3-3으로 사전 학습 → 대화 학습(SFT) → [대화] 탭에서 **자체 언어 모델** 선택.
+
+- 대화 학습 데이터는 외부 AI 없이 만듭니다. 챗봇 이름·말투 정체성 대화, 직접 쓴 `sft.jsonl`, 문서 제목·첫 문단 합성 대화를 씁니다.
+- 복습 비율(기본 0.2)만큼 사전 학습 자료를 섞어 기존 지식이 지워지는 것을 줄입니다.
+- 대화 화면 기능: 실시간 스트리밍, 생성 중단, 답변 다시 만들기, 이어서 생성, 생성 설정(Temperature·Top-P·Min-P·벌점·Beam).
+- 소형 모델은 문장이 어색할 수 있습니다. 검증 손실이 내려가는지와 예시 답변을 보고 Epoch나 자료를 늘리세요.
+
 ### 7-4. 학습 결과 보관
 
 완료된 모델은 `/content/data/models`에 저장됩니다. [10. 백업](#10-백업)으로 드라이브에 옮기세요.
@@ -1393,6 +1402,21 @@ print(c['ingest'])
 ```
 !ls -d /content/drive/MyDrive/LearnBox/ckpt/slm-job-*
 !cd /content/claud && setsid nohup python -m learnbox --data /content/data train-slm --resume-checkpoint "$(ls -d /content/drive/MyDrive/LearnBox/ckpt/slm-job-* | tail -1)" > /content/slm.log 2>&1 < /dev/null &
+```
+
+자체 언어 모델 대화 학습 (가장 최근 SLM에서, 3 Epoch):
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-slm-sft --epochs 3 > /content/sft.log 2>&1 < /dev/null &
+```
+
+자체 언어 모델 대화 학습 진행 확인:
+```
+!tail -n 5 /content/sft.log
+```
+
+자체 언어 모델 목표 크기 자동 설정 (약 800만, Early Stopping 3):
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-slm --target-params 8000000 --epochs 2 --early-stop 3 --checkpoint-minutes 5 > /content/slm.log 2>&1 < /dev/null &
 ```
 
 자체 언어 모델 진행 확인:

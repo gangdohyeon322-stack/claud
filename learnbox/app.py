@@ -145,6 +145,7 @@ class App:
             "train_tiny": self._train_tiny,
             "train_lora": self._train_lora,
             "train_slm": self._train_slm,
+            "train_slm_sft": self._train_slm_sft,
             "autolearn_train": self._autolearn_train,
             "finalize_learning": self._finalize_learning,
             "export": self._export,
@@ -382,15 +383,16 @@ class App:
         """대화 화면용: 페르소나, 대화 데이터 유무, 쓸 수 있는 LoRA 모델."""
         chat = _mod("chat")
         path = self.cfg.datasets_dir / "chat.jsonl"
-        models = [{"id": m["id"], "name": m["name"], "kind": m["kind"]} for m in self.db.list_models()
-                  if m["kind"] in LORA_KINDS and Path(m["path"]).is_dir()]
+        models = [{"id": m["id"], "name": m["name"], "kind": m["kind"],
+                   "stage": (m.get("info") or {}).get("stage")} for m in self.db.list_models()
+                  if m["kind"] in LORA_KINDS + SLM_KINDS and Path(m["path"]).is_dir()]
         c = self.cfg["chatbot"] or {}
         return {"persona": chat.persona(c), "use_context": bool(c.get("use_context", True)),
                 "max_history": int(c.get("max_history") or chat.MAX_HISTORY),
                 "dataset": {"exists": path.is_file(), "dialogs": len(chat.load_dialogs(path)) if path.is_file() else 0},
                 "models": models}
 
-    def chat(self, messages, engine: str = "lora", model_id=None, use_context=None) -> dict:
+    def chat(self, messages, engine: str = "lora", model_id=None, use_context=None, gen: dict | None = None) -> dict:
         """대화 모드 답변 (docs/PRD-chatbot.md). 페르소나 시스템 메시지 + 이전 대화 + (선택) 학습 자료.
 
         반환 {"engine","answer","citations","sources","model","persona","note"}. 근거 번호 [n]은 sources의 n번째."""
@@ -398,8 +400,14 @@ class App:
         c = self.cfg["chatbot"] or {}
         msgs = chat.clean_messages(messages, int(c.get("max_history") or chat.MAX_HISTORY))
         engine = str(engine or "lora").strip().lower()
+        if engine == "slm":                 # 자체 언어 모델: 외부 AI·검색·RAG 없이 모델만으로 답한다
+            m, model, tok, msgs, system, cfg = self.slm_chat_prepare(msgs, model_id, gen or {})
+            r = _mod("slm_chat").chat_reply(model, tok, msgs, system, cfg)
+            return {"engine": "slm", "answer": r["answer"], "citations": [], "sources": [], "model": m["name"],
+                    "persona": chat.persona(c)["name"], "stats": r["stats"],
+                    "note": "앞쪽 대화 일부는 문맥 길이 때문에 빼고 답했습니다." if r["trimmed"] else None}
         if engine != "lora":
-            raise ValueError("대화 모드는 지금 LoRA 모델만 지원합니다 (engine: lora).")
+            raise ValueError("대화 모드는 lora 또는 slm만 지원합니다.")
         persona = chat.persona(c)
         use_ctx = _bool(use_context) if use_context is not None else bool(c.get("use_context", True))
         contexts = []
@@ -726,9 +734,16 @@ class App:
         if resume and slm.read_checkpoint_meta(resume) is None:
             raise ValueError(f"이어서 할 SLM 체크포인트가 없습니다: {resume}")
         vocab = _int(p.get("vocab_size"), st.get("vocab_size") or d["vocab_size"], "vocab_size", 512, 65535)
-        arch = slm.resolve_arch(str(p.get("preset") or st.get("preset") or d["preset"]),
-                                {**{k: p.get(k) for k in ("d_model", "n_layer", "n_head", "n_kv_head", "seq_len")},
-                                 "vocab_size": vocab})
+        init = None
+        if p.get("init_from_model_id") not in (None, "", 0, "0"):     # 지속 사전 학습
+            init = self._pick_model(p.get("init_from_model_id"), SLM_KINDS, "slm")
+        target = _int(p.get("target_params"), 0, "target_params", 0, 2_000_000_000)
+        overrides = {**{k: p.get(k) for k in ("d_model", "n_layer", "n_head", "n_kv_head", "seq_len", "qk_norm",
+                                              "window", "rope_base")}, "vocab_size": vocab}
+        if target:                                                      # 모델 규모별 최적 구조 자동 설정
+            arch = slm.auto_arch(target, vocab, _int(p.get("seq_len"), 512, "seq_len", 32, 4096))
+        else:
+            arch = slm.resolve_arch(str(p.get("preset") or st.get("preset") or d["preset"]), overrides)
         epochs = _float(p.get("epochs"), st.get("epochs") or d["epochs"], "epochs", 0)
         if epochs > 100:
             raise ValueError("'epochs'는 100 이하여야 합니다.")
@@ -742,8 +757,13 @@ class App:
                                               st.get("checkpoint_minutes", d["checkpoint_minutes"]), "checkpoint_minutes"),
                 "max_seconds": _nonneg(p.get("max_seconds") or 0, "max_seconds") or None,
                 "data_dir": str(p.get("data_dir") or "").strip() or None,
-                "estimate": slm.estimate(arch), "threads": self._threads(p), "device": self._train_device(p),
-                "resume": resume}
+                "checkpoint_steps": _int(p.get("checkpoint_steps"), st.get("checkpoint_steps", 0), "checkpoint_steps", 0),
+                "early_stop_patience": _int(p.get("early_stop_patience"), st.get("early_stop_patience", 0),
+                                            "early_stop_patience", 0, 1000),
+                "max_tokens": _int(p.get("max_tokens"), 0, "max_tokens", 0) or None,
+                "grad_checkpointing": _bool(p.get("grad_checkpointing", st.get("grad_checkpointing", False))),
+                "init": init, "estimate": slm.estimate(arch), "threads": self._threads(p),
+                "device": self._train_device(p), "resume": resume}
 
     def _train_slm(self, ctx, p):
         """정제·중복 제거 → 95/4/1 분할 → 자체 BPE → 토큰 수 측정 → SLM 학습 → 검증·테스트 평가."""
@@ -760,7 +780,8 @@ class App:
         else:
             texts = (d["text"] for d in self.db.iter_documents())   # 문서 단위 (긴 문서는 slm.sections로 나눔)
             data = slm.prepare(texts, self.cfg.datasets_dir, plan["vocab_size"],
-                               progress=_sub(ctx.progress, 0.0, 0.15), check_cancel=ctx.check_cancel)
+                               progress=_sub(ctx.progress, 0.0, 0.15), check_cancel=ctx.check_cancel,
+                               tokenizer_from=plan["init"]["path"] if plan["init"] else None)
             self.db.notify("info", "SLM 데이터 준비 완료",
                            f"토큰 {sum(data['tokens'].values()):,}개 (학습 {data['tokens']['train']:,}) · "
                            f"글자/토큰 {data['chars_per_token']} · 중복 제거 {data['cleaning']['duplicates']:,}건",
@@ -772,6 +793,9 @@ class App:
                              eval_every=plan["eval_every"], device=plan["device"], threads=plan["threads"],
                              checkpoint_dir=ck, checkpoint_minutes=plan["checkpoint_minutes"],
                              resume=bool(plan["resume"]), max_seconds=plan["max_seconds"],
+                             checkpoint_steps=plan["checkpoint_steps"], early_stop_patience=plan["early_stop_patience"],
+                             max_tokens=plan["max_tokens"], grad_checkpointing=plan["grad_checkpointing"],
+                             init_from=plan["init"]["path"] if plan["init"] else None,
                              progress=_sub(ctx.progress, 0.15 if data and not data.get("reused") else 0.0, 1.0),
                              check_cancel=ctx.check_cancel)
         except Cancelled:
@@ -794,6 +818,95 @@ class App:
                        f"{_fmt(info.get('val_loss_before'))} → {_fmt(info.get('val_loss'))} · 테스트 loss "
                        f"{_fmt(info.get('test_loss'))}", {"kind": "train_slm", "model_id": info["model_id"]})
         return info
+
+    def plan_slm_sft(self, p: dict) -> dict:
+        """자체 언어 모델 대화 학습(SFT) 요청 검사."""
+        sc, sft = dict(self.cfg.get("slm_sft") or {}), _mod("slm_chat")
+        d = sft.SFT_DEFAULTS
+        base = self._pick_model(p.get("base_model_id"), SLM_KINDS, "slm")
+
+        def g(k):
+            return p.get(k) if p.get(k) not in (None, "") else sc.get(k, d[k])
+        ratio = _float(g("replay_ratio"), d["replay_ratio"], "replay_ratio", -1e-9)
+        if ratio > 1:
+            raise ValueError("'replay_ratio'는 0~1이어야 합니다.")
+        return {"base": base, "epochs": _float(g("epochs"), d["epochs"], "epochs", 0),
+                "lr": _float(g("lr"), d["lr"], "lr", 1e-8),
+                "batch_size": _int(g("batch_size"), d["batch_size"], "batch_size", 1, 1024),
+                "grad_accum": _int(g("grad_accum"), d["grad_accum"], "grad_accum", 1, 256),
+                "replay_ratio": ratio, "train_layers": _int(g("train_layers"), 0, "train_layers", 0, 48),
+                "early_stop_patience": _int(g("early_stop_patience"), 3, "early_stop_patience", 0, 1000),
+                "use_chat": _bool(g("use_chat")), "use_sft": _bool(g("use_sft")), "use_docs": _bool(g("use_docs")),
+                "docs_limit": _int(g("docs_limit"), 3000, "docs_limit", 0, 1_000_000),
+                "max_seconds": _nonneg(p.get("max_seconds") or 0, "max_seconds") or None,
+                "threads": self._threads(p), "device": self._train_device(p)}
+
+    def sft_dialogs(self, plan: dict) -> tuple[list[dict], dict]:
+        """SFT 데이터 모으기 (모두 자체 제작: 정체성 대화·Q&A·직접 쓴 대화·문서 규칙 합성) + 품질 검사."""
+        chat, sft = _mod("chat"), _mod("slm_chat")
+        rows, src = [], {}
+        if plan["use_chat"]:
+            got = chat.load_dialogs(self.cfg.datasets_dir / "chat.jsonl", limit=200000)
+            if not got:                             # 대화 데이터가 없으면 정체성 대화를 바로 만든다
+                got = chat.identity_dialogs(chat.persona(self.cfg["chatbot"]))
+            rows += got
+            src["chat"] = len(got)
+        if plan["use_sft"]:
+            got = sft.load_sft_file(self.cfg.datasets_dir / "sft.jsonl")
+            rows += got
+            src["sft"] = len(got)
+        if plan["use_docs"] and plan["docs_limit"]:
+            got = sft.doc_dialogs(self.db.iter_documents(), plan["docs_limit"])
+            rows += got
+            src["docs"] = len(got)
+        rows, q = sft.quality_filter(rows)
+        return rows, {"sources": src, "quality": q}
+
+    def _train_slm_sft(self, ctx, p):
+        sft, chat = _mod("slm_chat"), _mod("chat")
+        plan = self.plan_slm_sft(p)
+        ctx.progress(0.0, "대화 학습 데이터 모으는 중")
+        dialogs, data = self.sft_dialogs(plan)
+        system = chat.system_prompt(chat.persona(self.cfg["chatbot"]))
+        name, out = self._new_model_dir("slm")
+        try:
+            info = sft.train_sft(plan["base"]["path"], dialogs, out, system=system, epochs=plan["epochs"],
+                                 lr=plan["lr"], batch_size=plan["batch_size"], grad_accum=plan["grad_accum"],
+                                 replay_ratio=plan["replay_ratio"], train_layers=plan["train_layers"],
+                                 early_stop_patience=plan["early_stop_patience"], device=plan["device"],
+                                 threads=plan["threads"], max_seconds=plan["max_seconds"],
+                                 progress=_sub(ctx.progress, 0.05, 1.0), check_cancel=ctx.check_cancel)
+        except BaseException:
+            shutil.rmtree(out, ignore_errors=True)
+            raise
+        info["name"], info["data"], info["parent_model_id"] = name, data, plan["base"]["id"]
+        info["model_id"] = self.db.add_model("slm", name, str(out), info)
+        self.db.notify("success", "자체 언어 모델 대화 학습을 마쳤습니다",
+                       f"{name} · 대화 {info['dialogs']['train']:,}개 · 검증 loss {_fmt(info.get('val_loss_before'))}"
+                       f" → {_fmt(info.get('val_loss'))}", {"kind": "train_slm_sft", "model_id": info["model_id"]})
+        return info
+
+    def slm_gen_config(self, body: dict | None = None):
+        """생성 설정: 설정 chatbot.generation → 요청 값 (범위 밖은 잘라냄)."""
+        base = dict(((self.cfg["chatbot"] or {}).get("generation")) or {})
+        for k in list(_mod("slm").GenConfig.FIELDS) + ["stop"]:
+            if body and body.get(k) not in (None, ""):
+                base[k] = body[k]
+        try:
+            return _mod("slm").GenConfig(**base)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"생성 설정이 올바르지 않습니다: {e}") from None
+
+    def slm_chat_prepare(self, messages, model_id=None, body: dict | None = None):
+        """자체 언어 모델 대화 준비 -> (모델 행, 모델, 토크나이저, 정리된 메시지, 시스템 메시지, 생성 설정).
+        외부 AI·검색·RAG를 쓰지 않는다. body.system이 있으면 그 시스템 프롬프트를 쓴다."""
+        chat = _mod("chat")
+        c = self.cfg["chatbot"] or {}
+        msgs = chat.clean_messages(messages, int(c.get("max_history") or chat.MAX_HISTORY))
+        m = self._pick_model(model_id, SLM_KINDS, "slm")
+        model, tok = _mod("slm").load(m["path"])
+        system = str((body or {}).get("system") or "").strip()[:2000] or chat.system_prompt(chat.persona(c))
+        return m, model, tok, msgs, system, self.slm_gen_config(body)
 
     def plan_lora(self, p: dict) -> dict:
         lt = self.cfg["lora_training"]

@@ -170,8 +170,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--model-id", type=int, help="소형 AI/LoRA 모델 번호 (생략하면 가장 최근 모델)")
     s.add_argument("--sources", help="자료 종류 (쉼표로)")
 
-    s = sub.add_parser("chat", help="챗봇과 대화하기 (LoRA 모델, 이름·말투는 설정 chatbot)")
-    s.add_argument("--model-id", type=int, help="LoRA 모델 번호 (생략하면 가장 최근 모델)")
+    s = sub.add_parser("chat", help="챗봇과 대화하기 (LoRA 또는 자체 언어 모델, 이름·말투는 설정 chatbot)")
+    s.add_argument("--engine", choices=["lora", "slm"], default="lora", help="slm: 자체 언어 모델 (외부 AI·검색 없음)")
+    s.add_argument("--model-id", type=int, help="모델 번호 (생략하면 가장 최근 모델)")
+    s.add_argument("--temperature", type=float)
+    s.add_argument("--top-p", type=float)
+    s.add_argument("--max-new", type=int)
     s.add_argument("--no-context", action="store_true", help="학습한 자료를 참고하지 않기")
     s.add_argument("--message", "-m", action="append",
                    help="이 메시지만 차례로 보내고 끝내기 (여러 번 줄 수 있음, 생략하면 대화창)")
@@ -199,7 +203,27 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--data-dir", help="이미 만든 데이터 폴더(datasets/slm-data-…)를 다시 쓰기 (토크나이저 재학습 생략)")
     s.add_argument("--resume-checkpoint", metavar="DIR", help="중간 저장 폴더에서 이어서 학습")
     s.add_argument("--max-seconds", type=float, help="이 시간(초)이 지나면 저장하고 멈추기")
+    s.add_argument("--target-params", type=int, help="목표 파라미터 수로 구조 자동 설정 (예: 8000000)")
+    s.add_argument("--qk-norm", type=int, choices=[0, 1], help="QK 정규화 (기본 1)")
+    s.add_argument("--window", type=int, help="Sliding Window 크기 (0=전체, 기본 0)")
+    s.add_argument("--early-stop", type=int, metavar="N", help="검증 손실이 N번 연속 나아지지 않으면 멈춤")
+    s.add_argument("--checkpoint-steps", type=int, help="N단계마다 중간 저장")
+    s.add_argument("--max-tokens", type=int, help="학습할 최대 토큰 수")
+    s.add_argument("--grad-checkpointing", action="store_true", help="메모리 절약 (느려짐)")
+    s.add_argument("--init-from", type=int, metavar="MODEL_ID", help="이 SLM에서 지속 사전 학습 (같은 토크나이저 사용)")
     _add_checkpoint_flag(s)
+    _add_device_flag(s)
+
+    s = sub.add_parser("train-slm-sft", help="자체 언어 모델 대화 학습(SFT): 정체성 대화·sft.jsonl·문서 합성 대화")
+    s.add_argument("--base", type=int, metavar="MODEL_ID", help="대화 학습할 SLM (기본: 가장 최근 SLM)")
+    s.add_argument("--epochs", type=float)
+    s.add_argument("--lr", type=float, help="학습률 (기본 0.0001)")
+    s.add_argument("--batch-size", type=int)
+    s.add_argument("--grad-accum", type=int)
+    s.add_argument("--replay-ratio", type=float, help="사전 학습 자료 복습 비율 0~1 (기본 0.2, 망각 방지)")
+    s.add_argument("--train-layers", type=int, help="위쪽 N개 층만 학습 (0=전체)")
+    s.add_argument("--no-docs", action="store_true", help="문서 기반 합성 대화를 쓰지 않기")
+    s.add_argument("--max-seconds", type=float)
     _add_device_flag(s)
 
     s = sub.add_parser("train-lora", aliases=["train-pc"], help="PC용 LoRA 학습")
@@ -326,8 +350,31 @@ def cmd_chat(app, args) -> int:
     use_ctx = not args.no_context
     history: list[dict] = []
 
+    gen = {k: v for k, v in {"temperature": getattr(args, "temperature", None), "top_p": getattr(args, "top_p", None),
+                             "max_new": getattr(args, "max_new", None)}.items() if v is not None}
+
     def say(text: str) -> None:
         history.append({"role": "user", "content": text})
+        if getattr(args, "engine", "lora") == "slm":       # 실시간 스트리밍
+            from .slm_chat import chat_stream
+            try:
+                _, model, tok, msgs, system, cfg = app.slm_chat_prepare(history, args.model_id, gen)
+            except ValueError as e:
+                history.pop()
+                print(f"오류: {e}")
+                return
+            print(f"{name}: ", end="", flush=True)
+            parts, st = [], {}
+            try:
+                for piece, st in chat_stream(model, tok, msgs, system, cfg):
+                    if piece:
+                        parts.append(piece)
+                        print(piece, end="", flush=True)
+            except KeyboardInterrupt:
+                print(" (중단)", end="")
+            print(f"\n  ({st.get('tokens', '?')}토큰 · {st.get('tokens_per_sec', '?')}토큰/초)" if st.get("done") else "")
+            history.append({"role": "assistant", "content": (st.get("text") or "".join(parts)).strip()})
+            return
         try:
             r = app.chat(history, "lora", args.model_id, use_ctx)
         except ValueError as e:
@@ -476,7 +523,7 @@ def cmd_models(app, args) -> int:
 
 
 KIND_LABELS = {"collect_links": "링크 수집", "collect_search": "검색 수집", "ingest_path": "파일 가져오기",
-               "index_embeddings": "의미 검색 색인", "build_qa": "Q&A 데이터 생성", "build_chat": "대화 데이터 생성", "train_tiny": "소형 AI 학습", "train_slm": "자체 언어 모델 학습",
+               "index_embeddings": "의미 검색 색인", "build_qa": "Q&A 데이터 생성", "build_chat": "대화 데이터 생성", "train_tiny": "소형 AI 학습", "train_slm": "자체 언어 모델 학습", "train_slm_sft": "자체 언어 모델 대화 학습",
                "train_lora": "LoRA 학습", "autolearn_train": "자율 학습(학습)", "finalize_learning": "학습 종료·결과 내보내기",
                "export": "외장 저장 내보내기", "train_mobile": "소형 AI 학습", "train_pc": "LoRA 학습"}
 STATUS_LABELS = {"queued": "대기", "running": "진행 중", "paused": "일시정지", "done": "완료", "failed": "실패",
@@ -786,8 +833,22 @@ def _dispatch(app, args) -> int:
                                     "epochs": args.epochs, "batch_size": args.batch_size, "grad_accum": args.grad_accum,
                                     "lr": args.lr, "data_dir": args.data_dir, "resume_checkpoint": args.resume_checkpoint,
                                     "max_seconds": args.max_seconds, "device": args.device}.items() if v}
+        params.update({k: v for k, v in {"target_params": args.target_params, "qk_norm": args.qk_norm,
+                                         "window": args.window, "early_stop_patience": args.early_stop,
+                                         "checkpoint_steps": args.checkpoint_steps, "max_tokens": args.max_tokens,
+                                         "grad_checkpointing": args.grad_checkpointing or None,
+                                         "init_from_model_id": args.init_from}.items() if v is not None})
         app.plan_slm(params)
         return _train_cli(app, args, "train_slm", params)
+    if cmd == "train-slm-sft":
+        params = {k: v for k, v in {"base_model_id": args.base, "epochs": args.epochs, "lr": args.lr,
+                                    "batch_size": args.batch_size, "grad_accum": args.grad_accum,
+                                    "replay_ratio": args.replay_ratio, "train_layers": args.train_layers,
+                                    "max_seconds": args.max_seconds, "device": args.device}.items() if v is not None}
+        if args.no_docs:
+            params["use_docs"] = False
+        app.plan_slm_sft(params)
+        return _train_cli(app, args, "train_slm_sft", params)
     if cmd in ("train-lora", "train-pc"):
         params = {k: v for k, v in {"base_model": args.base_model, "lora_r": args.lora_r, "max_steps": args.max_steps,
                                     "seq_len": args.seq_len, "batch_size": args.batch_size,
