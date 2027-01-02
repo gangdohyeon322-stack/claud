@@ -27,6 +27,7 @@ SYS, USER, ASSIST, END = "<|system|>", "<|user|>", "<|assistant|>", "<|end|>"
 SFT_DEFAULTS = {"epochs": 3.0, "lr": 1e-4, "batch_size": 8, "grad_accum": 2, "replay_ratio": 0.2,
                 "train_layers": 0, "val_ratio": 0.05, "use_chat": True, "use_sft": True, "use_docs": True,
                 "docs_limit": 3000, "early_stop_patience": 3}
+FOLLOWUPS = ["더 자세히 알려 줘.", "그다음 내용은?", "조금 더 설명해 줄래?"]
 TEMPLATES = ["{t}에 대해 알려 줘.", "{t}이(가) 뭐야?", "{t}에 대해 설명해 줄래?", "{t} 내용을 간단히 정리해 줘."]
 
 
@@ -103,6 +104,11 @@ def doc_dialogs(docs, limit: int = 3000, seed: int = 0) -> list[dict]:
         q = rnd.choice(TEMPLATES).format(t=title)
         out.append({"messages": [{"role": "user", "content": q}, {"role": "assistant", "content": ans}],
                     "system": None, "source": "docs"})
+        if len(paras) > 1 and len(out) < limit:          # 이어지는 질문: 다음 문단으로 다중 턴 대화
+            more = paras[1][:600]
+            out.append({"messages": [{"role": "user", "content": q}, {"role": "assistant", "content": ans},
+                                     {"role": "user", "content": rnd.choice(FOLLOWUPS)},
+                                     {"role": "assistant", "content": more}], "system": None, "source": "docs"})
         if len(out) >= limit:
             break
     return out
@@ -344,7 +350,7 @@ def chat_reply(model, tok, messages: list[dict], system: str | None = None, cfg=
     cfg = cfg or slm.GenConfig()
     ids, trimmed = _prompt(model, tok, messages, system, cfg)
     stop = [tok.token_to_id(t) for t in (END, USER, SYS)]
-    r = slm.generate_text(model, tok, ids, cfg, stop_token_ids=stop)
+    r = slm.generate_text(model, tok, ids, cfg, stop_token_ids=stop, draft=getattr(cfg, "draft", None))
     return {"answer": r["text"].strip(), "stats": r["stats"], "trimmed": trimmed}
 
 
@@ -353,7 +359,7 @@ def chat_stream(model, tok, messages: list[dict], system: str | None = None, cfg
     cfg = cfg or slm.GenConfig()
     ids, trimmed = _prompt(model, tok, messages, system, cfg)
     stop = [tok.token_to_id(t) for t in (END, USER, SYS)]
-    for piece, st in slm.generate_stream(model, tok, ids, cfg, stop_token_ids=stop):
+    for piece, st in slm.generate_stream(model, tok, ids, cfg, stop_token_ids=stop, draft=getattr(cfg, "draft", None)):
         if st.get("done"):
             st = {**st, "trimmed": trimmed}
         yield piece, st

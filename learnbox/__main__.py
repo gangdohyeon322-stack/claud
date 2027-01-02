@@ -176,6 +176,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--temperature", type=float)
     s.add_argument("--top-p", type=float)
     s.add_argument("--max-new", type=int)
+    s.add_argument("--preset", choices=["factual", "balanced", "creative"], help="생성 프리셋 (사실 위주·균형·창의)")
+    s.add_argument("--int8", action="store_true", help="CPU INT8 추론 (빠름)")
+    s.add_argument("--draft", type=int, metavar="MODEL_ID", help="Speculative Decoding 보조 모델 (같은 토크나이저의 작은 SLM)")
     s.add_argument("--reasoning", choices=["instant", "low", "medium", "high", "xhigh", "auto"],
                    help="자체 언어 모델 추론 모드 (후보 여러 개를 비교)")
     s.add_argument("--no-context", action="store_true", help="학습한 자료를 참고하지 않기")
@@ -213,6 +216,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--max-tokens", type=int, help="학습할 최대 토큰 수")
     s.add_argument("--grad-checkpointing", action="store_true", help="메모리 절약 (느려짐)")
     s.add_argument("--init-from", type=int, metavar="MODEL_ID", help="이 SLM에서 지속 사전 학습 (같은 토크나이저 사용)")
+    s.add_argument("--lr-search", action="store_true", help="학습 전에 학습률 후보를 짧게 시험해 가장 좋은 값 사용")
+    s.add_argument("--no-compile", action="store_true", help="torch.compile 끄기 (기본: CUDA에서 켬)")
+    s.add_argument("--no-auto-batch", action="store_true", help="VRAM 기반 배치 자동 설정 끄기")
+    s.add_argument("--no-ctx-schedule", action="store_true", help="문맥 길이 점진 확장 끄기")
+    s.add_argument("--no-quality-filter", action="store_true", help="저품질 문서 제거 끄기")
+    s.add_argument("--no-near-dup", action="store_true", help="유사 문서 제거 끄기")
     _add_checkpoint_flag(s)
     _add_device_flag(s)
 
@@ -379,7 +388,9 @@ def cmd_chat(app, args) -> int:
     history: list[dict] = []
 
     gen = {k: v for k, v in {"temperature": getattr(args, "temperature", None), "top_p": getattr(args, "top_p", None),
-                             "max_new": getattr(args, "max_new", None)}.items() if v is not None}
+                             "max_new": getattr(args, "max_new", None), "preset": getattr(args, "preset", None),
+                             "draft_model_id": getattr(args, "draft", None),
+                             "int8": True if getattr(args, "int8", False) else None}.items() if v is not None}
 
     def say(text: str) -> None:
         history.append({"role": "user", "content": text})
@@ -880,6 +891,12 @@ def _dispatch(app, args) -> int:
                                          "checkpoint_steps": args.checkpoint_steps, "max_tokens": args.max_tokens,
                                          "grad_checkpointing": args.grad_checkpointing or None,
                                          "init_from_model_id": args.init_from}.items() if v is not None})
+        for flag, key in (("no_compile", "compile"), ("no_auto_batch", "auto_batch"), ("no_ctx_schedule", "ctx_schedule"),
+                          ("no_quality_filter", "quality_filter"), ("no_near_dup", "near_dup")):
+            if getattr(args, flag):
+                params[key] = False
+        if args.lr_search:
+            params["lr_search"] = True
         app.plan_slm(params)
         return _train_cli(app, args, "train_slm", params)
     if cmd in ("train-slm-dpo", "train-slm-rlvr"):

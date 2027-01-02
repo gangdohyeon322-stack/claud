@@ -541,3 +541,84 @@ class TestPhase2(unittest.TestCase):
         model, tok = slm_export.load_int8(mid["path"])
         r = slm.generate_text(model, tok, "오늘은", slm.GenConfig(max_new=5, seed=0))
         self.assertIsInstance(r["text"], str)
+
+
+class TestQuality(unittest.TestCase):
+    def test_quality_and_near_dup(self):
+        from learnbox import slm_quality as q
+        r = random.Random(0)
+        docs = [" ".join(r.choice(WORDS) for _ in range(200)) for _ in range(100)]
+        docs.append(docs[3].replace("서울", "부산", 2))
+        docs.append("1. 서론\n2. 본론\n3. 결론\n4. 부록\n5. 참고\n6. 색인\n7. 끝\n8. 표")
+        docs.append("12 34 56 78 90 11 22 " * 20)
+        kept, st = q.filter_docs(docs)
+        self.assertEqual(st["near_duplicates"], 1)
+        self.assertEqual(st["low_quality"], 2)
+        self.assertEqual(len(kept), 100)
+        self.assertEqual(q.language("안녕하세요 반갑습니다"), "ko")
+        self.assertEqual(q.language("hello world"), "en")
+        self.assertEqual(slm.clean_text("a\u200bb\ufeffc"), "abc")
+
+
+@unittest.skipUnless(HAS_TORCH, "torch 필요")
+class TestSpeed(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import torch
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.data = slm.prepare(corpus(300), cls.tmp / "ds", vocab_size=500)
+        cls.arch = slm.resolve_arch("slm-5m", {"d_model": 64, "n_layer": 2, "n_head": 4, "n_kv_head": 2,
+                                               "seq_len": 128, "vocab_size": 500})
+        cls.big = slm.train(cls.data["dir"], cls.tmp / "big", cls.arch, epochs=1, batch_size=8, grad_accum=1,
+                            eval_batches=2, lr_search=True, ctx_schedule=True)
+        small = slm.resolve_arch("slm-5m", {"d_model": 64, "n_layer": 1, "n_head": 4, "n_kv_head": 2,
+                                            "seq_len": 128, "vocab_size": 500})
+        slm.train(cls.data["dir"], cls.tmp / "small", small, epochs=1, batch_size=8, grad_accum=1, eval_batches=2)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_lr_search_and_schedule(self):
+        self.assertTrue(self.big["ctx_schedule"])
+        self.assertIn(self.big["lr"], (3e-4, 6e-4, 1e-3, 2e-3))
+        self.assertTrue(any("학습률 자동 탐색" in n for n in self.big["notes"]))
+
+    def test_speculative_matches_greedy(self):
+        big, tok = slm.load(self.tmp / "big")
+        small, _ = slm.load(self.tmp / "small")
+        for kw in ({}, {"repetition_penalty": 1.3, "frequency_penalty": 0.5}, {"no_repeat_ngram": 3, "min_new": 10}):
+            cfg = slm.GenConfig(temperature=0, max_new=60, **kw)
+            a = slm.generate_text(big, tok, "오늘은", cfg)
+            b = slm.generate_text(big, tok, "오늘은", slm.GenConfig(temperature=0, max_new=60, **kw), draft=small)
+            self.assertEqual(a["text"], b["text"], kw)
+            self.assertTrue(b["stats"]["speculative"])
+        r = slm.generate_text(big, tok, "오늘은", slm.GenConfig(max_new=40, seed=2), draft=small)
+        self.assertTrue(0 <= r["stats"]["accept_rate"] <= 1)
+
+    def test_int8_and_presets(self):
+        m, tok = slm.load(self.tmp / "big", int8=True)
+        self.assertIsInstance(slm.generate_text(m, tok, "오늘은", slm.GenConfig(max_new=5, seed=0))["text"], str)
+        self.assertIs(slm.load(self.tmp / "big", int8=True)[0], m)          # 캐시
+        self.assertEqual(slm.GenConfig(preset="factual").temperature, 0.3)
+        self.assertEqual(slm.GenConfig(preset="factual", temperature=0.5).temperature, 0.5)
+        with self.assertRaises(ValueError):
+            slm.GenConfig(preset="nope")
+
+    def test_oom_fallback(self):
+        from unittest import mock
+        from learnbox import accel
+        calls = {"n": 0}
+        real = slm._batch
+
+        def flaky(data, B, T, gen, torch, dev):
+            calls["n"] += 1
+            if calls["n"] == 2 and B > 1:            # 1번째는 학습 전 평가, 2번째가 첫 학습 단계
+                raise RuntimeError("CUDA out of memory (test)")
+            return real(data, B, T, gen, torch, dev)
+
+        with mock.patch.object(slm, "_batch", flaky), mock.patch.object(accel, "is_oom", lambda e: "out of memory" in str(e)):
+            info = slm.train(self.data["dir"], self.tmp / "oom", self.arch, epochs=0.3, batch_size=8, grad_accum=1,
+                             eval_batches=1, ctx_schedule=False)
+        self.assertTrue(any("배치를 4" in n for n in info["notes"]), info["notes"])
+        self.assertEqual(info["batch_size"], 4)

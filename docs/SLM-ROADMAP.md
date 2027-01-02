@@ -59,6 +59,17 @@
 | | 모델 카드 · ZIP · 독립 실행형 추론 코드 | ✅ | |
 | | GGUF · 병합 · 가지치기 | ⬜ | |
 
+## 속도·정확성 최적화 (완료)
+
+| 항목 | 상태 | 위치 |
+|---|---|---|
+| torch.compile · VRAM 기반 배치 자동 설정 · 메모리 부족 자동 대응 · 문맥 길이 점진 확장 | ✅ | `slm.train` · `probe_batch` |
+| 학습률 자동 탐색(하이퍼파라미터 탐색) | ✅ | `slm.search_lr` |
+| 유사 문서 제거(MinHash·LSH) · 저품질 제거 · 언어 감지 · 보이지 않는 문자 제거 | ✅ | `learnbox/slm_quality.py` |
+| Speculative Decoding (자체 소형 보조 모델, Greedy 결과 동일) | ✅ | `slm.generate_speculative` |
+| 추론 최적화: QKV 합치기 · 복사 없는 GQA · 합쳐진 RMSNorm · Top-K 안 샘플링 | ✅ | `slm.py` |
+| 생성 프리셋 · 대화 CPU INT8 · 다중 턴 문서 합성 대화 | ✅ | |
+
 ## 3단계 이후 (예정)
 
 - 자체 모델 LoRA, 자기 증류, 커리큘럼, 점진적 모델 확장

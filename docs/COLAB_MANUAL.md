@@ -540,6 +540,14 @@ c.update({'lora_training': {'qlora': False}})
 - 권장 순서: 사전 학습 → 대화 학습(SFT, 수학·논리 합성 포함) → **평가하기** → 필요하면 DPO나 RLVR(실험) → 다시 평가해 비교.
 - 평가와 내보내기는 [모델] 탭 모델 카드의 버튼으로 합니다. 내보낸 ZIP은 **ZIP 받기**로 받습니다.
 
+### 7-3-6. 자체 언어 모델 속도·정확성 최적화
+
+- T4에서는 torch.compile, VRAM 배치 자동 설정, 문맥 점진 확장이 자동으로 켜집니다. 첫 단계는 컴파일 때문에 1~2분 걸릴 수 있습니다.
+- 저품질·유사 문서 제거는 기본으로 켜져 있습니다. 제거된 수는 작업 결과의 `cleaning.quality`에서 봅니다.
+- 학습률 자동 탐색은 시작 전 몇 분을 더 쓰지만 정확도에 도움이 됩니다(`--lr-search`).
+- 대답을 빠르게: 같은 데이터로 작은 모델(예: `--target-params 1000000`)을 하나 더 학습하고, [대화] → 생성 설정 → **보조 모델**로 고르세요.
+- 사실 위주 질문은 생성 설정 **프리셋 → 사실 위주**가 좋습니다.
+
 ### 7-4. 학습 결과 보관
 
 완료된 모델은 `/content/data/models`에 저장됩니다. [10. 백업](#10-백업)으로 드라이브에 옮기세요.
@@ -1449,6 +1457,16 @@ print(c['ingest'])
 ```
 !cd /content/claud && python -m learnbox --data /content/data slm-export
 !cp /content/data/models/slm-*/export.zip /content/drive/MyDrive/LearnBox/ 2>/dev/null; ls -la /content/drive/MyDrive/LearnBox/*.zip
+```
+
+자체 언어 모델 학습 (학습률 자동 탐색 포함, 최적화 전부 켬):
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-slm --preset slm-10m --epochs 2 --lr-search --early-stop 3 --checkpoint-minutes 5 > /content/slm.log 2>&1 < /dev/null &
+```
+
+보조 모델 (Speculative Decoding용 작은 모델, 같은 데이터 다시 쓰기):
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-slm --target-params 1000000 --epochs 2 --data-dir "$(ls -d /content/data/datasets/slm-data-* | tail -1)" > /content/draft.log 2>&1 < /dev/null &
 ```
 
 자체 언어 모델 진행 확인:

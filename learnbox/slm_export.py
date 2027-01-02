@@ -85,15 +85,7 @@ def load_quantized(path):
 
 def load_int8(model_dir):
     """CPU INT8 추론용 모델 (Linear를 동적 양자화). 반환 (model, tok)."""
-    import torch
-    model, tok = slm.load(model_dir)
-    import copy
-    m = copy.deepcopy(model).cpu().eval()
-    try:
-        qd = torch.ao.quantization.quantize_dynamic
-    except AttributeError:
-        qd = torch.quantization.quantize_dynamic
-    return qd(m, {torch.nn.Linear}, dtype=torch.qint8), tok
+    return slm.load(model_dir, int8=True)
 
 
 # ---------------------------------------------------------------------------

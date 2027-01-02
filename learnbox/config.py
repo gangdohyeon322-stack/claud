@@ -42,6 +42,10 @@ DEFAULTS: dict = {
         "vocab_size": 8192, "epochs": 1.0, "batch_size": 16, "grad_accum": 4, "lr": 3e-4,
         "eval_every": 500, "checkpoint_minutes": 10, "checkpoint_steps": 0, "early_stop_patience": 0,
         "grad_checkpointing": False,
+        # 속도: compile(auto=CUDA만) · auto_batch(VRAM에 맞춤) · ctx_schedule(문맥 점진 확장, auto=TPU 제외)
+        # 정확성: lr_search(학습률 자동 탐색) · quality_filter(저품질 제거) · near_dup(유사 문서 제거)
+        "compile": "auto", "auto_batch": True, "ctx_schedule": "auto", "lr_search": False,
+        "quality_filter": True, "near_dup": True,
     },
     # 자체 언어 모델 대화 학습(SFT). replay_ratio: 사전 학습 자료 복습 비율(망각 방지), train_layers: 위쪽 N층만(0=전체)
     "slm_sft": {"epochs": 3.0, "lr": 1e-4, "batch_size": 8, "grad_accum": 2, "replay_ratio": 0.2, "train_layers": 0,
@@ -100,6 +104,8 @@ DEFAULTS: dict = {
         # 자체 언어 모델(SLM) 생성 설정: temperature(0=Greedy) · top_k · top_p · min_p · typical_p ·
         # repetition/frequency/presence_penalty · max_new · min_new · num_beams(>1=Beam Search) · no_repeat_ngram · stop
         "generation": {"max_new": 200, "temperature": 0.7, "top_k": 40, "top_p": 0.9, "repetition_penalty": 1.1},
+        "int8": False,            # 자체 언어 모델 대화를 CPU INT8로 (빠름, 정확도 조금 낮아질 수 있음)
+        "draft_model_id": None,   # Speculative Decoding 보조 모델(같은 토크나이저의 작은 SLM) 번호
     },
     # 온라인 모델 (Claude API). 검색된 자료 일부가 Anthropic API로 전송된다.
     "online": {

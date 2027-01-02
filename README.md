@@ -273,6 +273,27 @@ LearnBox 실행 중: http://127.0.0.1:8750
   - 모델 카드 `MODEL_CARD.md`
   - 독립 실행 코드 `standalone/run.py`: learnbox 없이 `pip install torch numpy`만으로 이어 쓰기와 대화를 할 수 있습니다.
 
+#### SLM 속도·정확성 최적화
+
+학습 속도 (기본으로 켜짐, `train-slm --no-compile` 등으로 끔):
+- **torch.compile**(CUDA): 연산을 묶어 빠르게 합니다. 실패하면 일반 실행으로 자동 전환합니다.
+- **VRAM 기반 배치 자동 설정**(CUDA): 메모리의 80%까지 배치를 키우고 누적 단계를 줄입니다. 단계당 토큰 수는 같습니다. 학습 중 메모리가 부족하면 배치를 절반으로 줄이고 누적을 두 배로 해서 계속합니다.
+- **문맥 길이 점진 확장**(TPU 제외): 앞 25%는 문맥 1/4, 다음 25%는 1/2, 나머지는 전체 문맥입니다. 짧은 문맥에서는 배치를 늘려 토큰 수를 맞춥니다.
+- GPU·TPU에서는 손실 값을 10단계마다만 읽어 동기화 대기를 줄입니다.
+
+학습 정확성:
+- **저품질 문서 제거**(`learnbox/slm_quality.py`): 기호·숫자 덩어리, 숫자 표, 목차·표 모양, 같은 줄 반복, 같은 글자 반복, 깨진 글자를 뺍니다.
+- **유사 문서 제거**: MinHash와 LSH로 거의 같은 글(추정 유사도 0.8 이상)을 뺍니다. 문서의 언어 분포(ko/en/mixed)도 기록합니다.
+- 보이지 않는 문자(폭 없는 공백, BOM, 사용자 영역 문자)를 지웁니다.
+- **학습률 자동 탐색**(`--lr-search`): 3e-4, 6e-4, 1e-3, 2e-3을 60단계씩 시험해 검증 손실이 가장 낮은 값을 씁니다.
+- 문서 합성 대화에 이어지는 질문(다음 문단)을 넣은 다중 턴 대화를 추가했습니다.
+
+대답 속도와 정확성:
+- 추론 최적화: Q·K·V를 한 번의 곱으로, KV 헤드 공유를 복사 없이(SDPA `enable_gqa`), 합쳐진 RMSNorm 커널, `inference_mode`, Top-K 후보 안에서만 샘플링. CPU에서 약 30% 빨라졌습니다(slm-10m 기준 초당 280 → 362토큰).
+- **Speculative Decoding**: 같은 토크나이저로 학습한 작은 SLM을 **보조 모델**로 고르면 보조 모델이 4토큰을 먼저 추측하고 본 모델이 한 번에 확인합니다. Greedy에서는 본 모델 혼자 만든 결과와 똑같습니다(벌점·n-gram 금지 포함 확인). 수락률이 높을수록 빨라집니다.
+- **생성 프리셋**: `factual`(사실 위주, Temperature 0.3) · `balanced` · `creative`.
+- **CPU INT8 추론**(`int8`): 큰 모델에서 빨라집니다. 1,000만 파라미터 정도의 작은 모델에서는 오히려 조금 느릴 수 있어 기본은 꺼 두었습니다.
+
 ### LoRA 학습 (공개 모델 + 내 자료)
 
 - **GPU QLoRA (선택):** 코랩 NVIDIA GPU에서 `pip install bitsandbytes accelerate` 후 `data/config.json`의 `lora_training.qlora`를 `true`로 설정하면 기반 모델을 4비트 NF4로 불러옵니다. 기본값은 `false`입니다. TPU에서는 `false`로 설정하세요. QLoRA는 메모리를 줄이지만 속도나 품질 향상을 보장하지 않습니다. QLoRA 체크포인트 재개에도 CUDA와 두 패키지가 필요합니다.
@@ -567,9 +588,9 @@ python -m learnbox estimate [--preset nano|mini|small|base|large|custom] [--d-mo
 python -m learnbox estimate --kind lora [--base-model ID] [--lora-r N] [--seq-len N] [--batch-size N] [--device 장치]
 python -m learnbox device [--json]
 python -m learnbox train-tiny [--preset ...] [--d-model ...] [--steps N] [--batch-size N] [--lr X] [--resume 모델번호] [--checkpoint-minutes N] [--device 장치]
-python -m learnbox train-slm [--preset slm-5m|slm-10m|slm-20m] [--epochs X] [--batch-size N] [--grad-accum N] [--lr X] [--seq-len N] [--vocab-size N] [--data-dir 폴더] [--resume-checkpoint 폴더] [--max-seconds N] [--target-params N] [--qk-norm 0|1] [--window N] [--early-stop N] [--checkpoint-steps N] [--max-tokens N] [--grad-checkpointing] [--init-from 모델번호] [--checkpoint-minutes N] [--device 장치]
+python -m learnbox train-slm [--preset slm-5m|slm-10m|slm-20m] [--epochs X] [--batch-size N] [--grad-accum N] [--lr X] [--seq-len N] [--vocab-size N] [--data-dir 폴더] [--resume-checkpoint 폴더] [--max-seconds N] [--target-params N] [--qk-norm 0|1] [--window N] [--early-stop N] [--checkpoint-steps N] [--max-tokens N] [--grad-checkpointing] [--init-from 모델번호] [--lr-search] [--no-compile] [--no-auto-batch] [--no-ctx-schedule] [--no-quality-filter] [--no-near-dup] [--checkpoint-minutes N] [--device 장치]
 python -m learnbox train-slm-sft [--base 모델번호] [--epochs X] [--lr X] [--batch-size N] [--replay-ratio 0~1] [--train-layers N] [--no-docs] [--device 장치]
-python -m learnbox chat --engine slm [--model-id N] [--temperature X] [--top-p X] [--max-new N] [--reasoning instant|low|medium|high|xhigh|auto]
+python -m learnbox chat --engine slm [--model-id N] [--temperature X] [--top-p X] [--max-new N] [--reasoning instant|low|medium|high|xhigh|auto] [--preset factual|balanced|creative] [--int8] [--draft 모델번호]
 python -m learnbox train-slm-dpo [--base 모델번호] [--pairs N] [--epochs X] [--lr X] [--beta X]
 python -m learnbox train-slm-rlvr [--base 모델번호] [--steps N] [--samples N] [--lr X] [--kl X] [--max-seconds N]
 python -m learnbox slm-eval [--model-id N] [--n-tasks N] [--compare]

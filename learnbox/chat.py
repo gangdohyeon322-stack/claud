@@ -76,17 +76,28 @@ def check_persona(value: dict, prefix: str = "chatbot") -> dict:
             if len(v.strip()) > LIMITS[k]:
                 raise ValueError(f"'{prefix}.{k}'는 {LIMITS[k]}자 이하여야 합니다.")
             out[k] = v.strip()
-        elif k in ("use_context",):
+        elif k in ("use_context", "int8"):
             out[k] = bool(v)
+        elif k == "draft_model_id":
+            if v in (None, "", 0):
+                out[k] = None
+            else:
+                try:
+                    out[k] = int(v)
+                except (TypeError, ValueError):
+                    raise ValueError(f"'{prefix}.draft_model_id'는 모델 번호여야 합니다.") from None
         elif k == "generation":           # 자체 언어 모델 생성 설정 (learnbox.slm.GenConfig 범위로 검사)
             if not isinstance(v, dict):
                 raise ValueError(f"'{prefix}.generation'은 객체여야 합니다.")
             from .slm import GenConfig
-            bad = [x for x in v if x not in GenConfig.FIELDS and x != "stop"]
+            bad = [x for x in v if x not in GenConfig.FIELDS and x not in ("stop", "preset")]
             if bad:
                 raise ValueError(f"알 수 없는 생성 설정입니다: {', '.join(bad)}")
             try:
-                out[k] = {x: y for x, y in GenConfig(**v).to_dict().items() if x in v}
+                g = GenConfig(**v)
+                out[k] = {x: y for x, y in g.to_dict().items() if x in v}
+                if v.get("preset"):
+                    out[k]["preset"] = v["preset"]
             except (TypeError, ValueError):
                 raise ValueError(f"'{prefix}.generation' 값이 올바르지 않습니다.") from None
         elif k in ("max_history", "max_new_tokens"):

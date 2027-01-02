@@ -151,7 +151,7 @@ def estimate(arch: dict, batch_size: int = 16) -> dict:
 # ---------------------------------------------------------------------------
 # 정제·분할·토크나이저
 # ---------------------------------------------------------------------------
-_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2060\ufeff\ue000-\uf8ff]")
 _SPACES = re.compile(r"[ \t\u00a0\u3000]+")
 _NEWLINES = re.compile(r"\n{3,}")
 
@@ -254,11 +254,19 @@ def _encode_to_file(tok, docs: list[str], path: Path, check_cancel=_noop, report
 
 
 def prepare(texts, out_root, vocab_size: int = 8192, seed: int = 0, progress=_noop, check_cancel=_noop,
-            tokenizer_from=None) -> dict:
+            tokenizer_from=None, quality: bool = True, near_dup: bool = True, near_dup_threshold: float = 0.8) -> dict:
     """정제·중복 제거 → 95/4/1 분할 → 자체 BPE 학습(학습 분할만) → 토큰화(uint16 .bin) → 토큰 수 측정.
     tokenizer_from: 기존 tokenizer.json(또는 그 폴더)을 그대로 쓴다 (지속 사전 학습용: 어휘가 같아야 함)."""
     progress(0.02, "자료 정제·중복 제거 중")
     docs, stats = clean_and_dedupe(texts)
+    if quality or near_dup:                      # 저품질·유사 문서 제거 (learnbox.slm_quality)
+        from . import slm_quality
+        progress(0.05, "저품질·유사 문서 제거 중")
+        kept, qst = slm_quality.filter_docs(docs, quality, near_dup, near_dup_threshold, check_cancel)
+        if len(kept) >= 3:
+            docs = kept
+        stats["quality"] = qst
+        stats["docs"], stats["chars"] = len(docs), sum(len(t) for t in docs)
     if len(docs) < 3:
         raise ValueError("학습할 자료가 너무 적습니다 (정제 후 문서 3개 이상 필요). 먼저 자료를 가져오세요.")
     train, val, test = split_docs(docs, seed)
@@ -301,6 +309,8 @@ def latest_dataset(datasets_dir) -> Path | None:
 # 모델
 # ---------------------------------------------------------------------------
 _CLS = None
+_FAST_RMS = False
+_SDPA_GQA = False
 
 
 def _model_cls():
@@ -310,6 +320,15 @@ def _model_cls():
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
+    global _FAST_RMS, _SDPA_GQA
+    _FAST_RMS = hasattr(F, "rms_norm")
+    try:                                          # enable_gqa 지원 확인 (torch 2.5+)
+        _q = torch.zeros(1, 2, 1, 4)
+        _k = torch.zeros(1, 1, 1, 4)
+        F.scaled_dot_product_attention(_q, _k, _k, enable_gqa=True)
+        _SDPA_GQA = True
+    except (TypeError, RuntimeError):
+        _SDPA_GQA = False
 
     class RMSNorm(nn.Module):
         def __init__(self, d, eps=1e-6):
@@ -318,6 +337,8 @@ def _model_cls():
             self.weight = nn.Parameter(torch.ones(d))
 
         def forward(self, x):
+            if _FAST_RMS and x.dtype == self.weight.dtype:      # 합쳐진 커널 (torch 2.4+)
+                return F.rms_norm(x, (x.shape[-1],), self.weight, self.eps)
             xf = x.float()
             xf = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + self.eps)
             return xf.type_as(x) * self.weight
@@ -343,12 +364,29 @@ def _model_cls():
             self.q_norm = RMSNorm(self.hd) if qk_norm else None   # QK Normalization (학습 안정)
             self.k_norm = RMSNorm(self.hd) if qk_norm else None
 
+        def _qkv_weight(self):
+            """추론 때 Q·K·V를 한 번의 곱으로 (가중치가 바뀌면 다시 합친다)."""
+            ver = (self.wq.weight._version, self.wk.weight._version, self.wv.weight._version,
+                   self.wq.weight.data_ptr(), self.wq.weight.dtype, self.wq.weight.device)
+            if getattr(self, "_fused_ver", None) != ver:
+                self._fused = torch.cat([self.wq.weight, self.wk.weight, self.wv.weight], 0).detach()
+                self._fused_ver = ver
+            return self._fused
+
         def forward(self, x, cos, sin, cache=None):
             """cache: None(학습·처음 입력) 또는 (k, v) — 이전 토큰의 KV (생성할 때 한 토큰씩)."""
             B, T, _ = x.shape
-            q = self.wq(x).view(B, T, self.h, self.hd).transpose(1, 2)
-            k = self.wk(x).view(B, T, self.kv, self.hd).transpose(1, 2)
-            v = self.wv(x).view(B, T, self.kv, self.hd).transpose(1, 2)
+            if not self.training and not torch.is_grad_enabled() and isinstance(self.wq, nn.Linear) \
+                    and type(self.wq) is nn.Linear:
+                qkv = F.linear(x, self._qkv_weight())
+                nq, nk = self.h * self.hd, self.kv * self.hd
+                q = qkv[..., :nq].view(B, T, self.h, self.hd).transpose(1, 2)
+                k = qkv[..., nq:nq + nk].view(B, T, self.kv, self.hd).transpose(1, 2)
+                v = qkv[..., nq + nk:].view(B, T, self.kv, self.hd).transpose(1, 2)
+            else:
+                q = self.wq(x).view(B, T, self.h, self.hd).transpose(1, 2)
+                k = self.wk(x).view(B, T, self.kv, self.hd).transpose(1, 2)
+                v = self.wv(x).view(B, T, self.kv, self.hd).transpose(1, 2)
             if self.q_norm is not None:
                 q, k = self.q_norm(q), self.k_norm(k)
             q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
@@ -358,24 +396,28 @@ def _model_cls():
             if self.window and k.shape[2] > self.window and cache is not None:
                 k, v = k[:, :, -self.window:], v[:, :, -self.window:]
             new_cache = (k, v)
+            gqa = {}
             if self.kv != self.h:                      # GQA: KV 헤드를 나눠 쓴다
-                rep = self.h // self.kv
-                k = k.repeat_interleave(rep, dim=1)
-                v = v.repeat_interleave(rep, dim=1)
+                if _SDPA_GQA and x.device.type != "xla":
+                    gqa = {"enable_gqa": True}         # 복사 없이 (torch 2.5+)
+                else:
+                    rep = self.h // self.kv
+                    k = k.repeat_interleave(rep, dim=1)
+                    v = v.repeat_interleave(rep, dim=1)
             S = k.shape[2]
             if cache is None and self.window and T > self.window:      # Sliding Window: 띠 모양 마스크
                 i = torch.arange(T, device=x.device)
                 mask = (i[None, :] <= i[:, None]) & (i[:, None] - i[None, :] < self.window)
-                y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+                y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, **gqa)
             elif cache is None or T > 1:
                 if cache is not None:                  # 캐시 + 여러 토큰: 앞 토큰은 모두 보고 새 토큰끼리는 인과
                     i = torch.arange(T, device=x.device)[:, None] + (S - T)
                     mask = torch.arange(S, device=x.device)[None, :] <= i
-                    y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+                    y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, **gqa)
                 else:
-                    y = F.scaled_dot_product_attention(q, k, v, is_causal=True)   # SDPA (Flash/메모리 효율 커널)
+                    y = F.scaled_dot_product_attention(q, k, v, is_causal=True, **gqa)   # SDPA (Flash/메모리 효율 커널)
             else:
-                y = F.scaled_dot_product_attention(q, k, v)
+                y = F.scaled_dot_product_attention(q, k, v, **gqa)
             return self.wo(y.transpose(1, 2).reshape(B, T, self.h * self.hd)), new_cache
 
     class SwiGLU(nn.Module):
@@ -692,14 +734,100 @@ class TrainMonitor:
         return bool(self.patience) and self.no_improve >= self.patience
 
 
+def probe_batch(model, T: int, B: int, accum: int, dev, amp_dtype, torch, max_batch: int = 512):
+    """CUDA VRAM에 맞는 가장 큰 배치 찾기 (단계당 토큰 = B × 누적은 그대로). 반환 (배치, 누적, 안내)."""
+    from . import accel
+    total_tokens = B * accum
+    best = B
+    cand = B
+    vocab = model.arch["vocab_size"]
+    try:
+        cap = torch.cuda.get_device_properties(dev).total_memory
+    except Exception:
+        return B, accum, ""
+    while cand * 2 <= min(max_batch, total_tokens):
+        cand *= 2
+        try:
+            torch.cuda.reset_peak_memory_stats(dev)
+            x = torch.randint(0, vocab, (cand, T), device=dev)
+            with accel.autocast(dev, amp_dtype):
+                loss = model(x, x)[1]
+            loss.backward()
+            torch.cuda.synchronize(dev)
+            peak = torch.cuda.max_memory_allocated(dev)
+            model.zero_grad(set_to_none=True)
+            del x, loss
+            if peak > cap * 0.8:                       # 여유 20% (옵티마이저 상태·단편화)
+                break
+            best = cand
+        except Exception as e:
+            model.zero_grad(set_to_none=True)
+            accel.empty_cache(dev)
+            if accel.is_oom(e):
+                break
+            raise
+    accel.empty_cache(dev)
+    if best == B:
+        return B, accum, ""
+    na = max(1, total_tokens // best)
+    return best, na, f"VRAM에 맞춰 배치를 {B}×누적{accum} → {best}×누적{na}로 바꿨습니다 (단계당 토큰 같음)."
+
+
+def search_lr(arch, train_data, val_data, dev, dev_name, amp_dtype, use_scaler, B, T, seed, init_state=None,
+              candidates=(3e-4, 6e-4, 1e-3, 2e-3), steps: int = 60, check_cancel=_noop) -> dict:
+    """학습률 후보마다 짧게(steps단계) 학습해 검증 손실 비교 -> {"lr", "trials"}."""
+    import torch
+    from . import accel
+    trials = {}
+    vdata = val_data if val_data is not None and len(val_data) > T + 1 else train_data
+    for lr in candidates:
+        check_cancel()
+        torch.manual_seed(seed)
+        m = build_model(arch)
+        if init_state is not None:
+            m.load_state_dict(init_state["model"])
+        m = m.to(dev).train()
+        opt = torch.optim.AdamW(m.parameters(), lr=lr, betas=(0.9, 0.95), weight_decay=0.1)
+        sc = accel.make_scaler(dev, use_scaler)
+        g = random.Random(seed)
+        ok = True
+        for st in range(steps):
+            for gp in opt.param_groups:
+                gp["lr"] = lr * min(1.0, (st + 1) / 10)
+            x, y = _batch(train_data, min(B, 16), T, g, torch, dev)
+            with accel.autocast(dev, amp_dtype):
+                loss = m(x, y)[1]
+            opt.zero_grad(set_to_none=True)
+            sc.scale(loss).backward()
+            sc.unscale_(opt)
+            torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
+            sc.step(opt)
+            sc.update()
+            accel.step_end(dev)
+        v = _eval_loss(m, vdata, min(B, 16), T, 5, torch, dev, amp_dtype, dev_name, seed=99)
+        trials[lr] = v if (v is not None and math.isfinite(v)) else float("inf")
+        del m, opt
+        accel.empty_cache(dev)
+    best = min(trials, key=lambda k: trials[k])
+    return {"lr": best, "trials": trials}
+
+
 def train(data_dir, out_dir, arch: dict | None = None, *, epochs: float = 1.0, batch_size: int = 16,
           grad_accum: int = 4, lr: float = 3e-4, weight_decay: float = 0.1, warmup_ratio: float = 0.02,
           eval_every: int = 500, eval_batches: int = 20, device: str | None = None, threads: int | None = None,
           checkpoint_dir=None, checkpoint_minutes: float = 10, checkpoint_steps: int = 0, resume: bool = False,
           max_seconds: float | None = None, max_tokens: int | None = None, early_stop_patience: int = 0,
           grad_checkpointing: bool = False, init_from=None, seed: int = 0, progress=_noop,
-          check_cancel=_noop) -> dict:
+          check_cancel=_noop, compile_model: str | bool = "auto", auto_batch: bool = True,
+          ctx_schedule: bool | str = "auto", lr_search: bool = False) -> dict:
     """데이터 폴더(prepare 결과)로 SLM을 학습해 out_dir에 저장한다.
+
+    속도·정확성 옵션:
+    - compile_model: torch.compile ("auto" = CUDA에서만, 실패하면 일반 실행으로 돌아감)
+    - auto_batch: CUDA에서 VRAM에 맞춰 배치를 키우고 누적 단계를 줄인다 (단계당 토큰 수는 그대로).
+      학습 중 메모리가 부족하면 배치를 절반으로 줄이고 누적을 두 배로 해서 계속한다.
+    - ctx_schedule: 문맥 길이 점진 확장 (앞 25%는 1/4, 다음 25%는 1/2, 나머지는 전체 문맥; "auto" = TPU 제외)
+    - lr_search: 학습 전에 학습률 후보를 짧게 시험해 검증 손실이 가장 낮은 값을 쓴다.
 
     - init_from: 기존 SLM 모델 폴더에서 이어서 사전 학습(지속 사전 학습). 데이터는 같은 토크나이저여야 한다.
     - checkpoint_dir: checkpoint_minutes(시간) 또는 checkpoint_steps(단계)마다 중간 저장, resume=True면 이어서.
@@ -764,12 +892,36 @@ def train(data_dir, out_dir, arch: dict | None = None, *, epochs: float = 1.0, b
         total = max(1, min(total, int(max_tokens) // tokens_per_step))
     warmup = max(1, int(total * float(warmup_ratio)))
 
+    if lr_search and start_state is None:                # 학습률 자동 탐색
+        progress(0.0, "학습률 자동 탐색 중")
+        found = search_lr(arch, train_data, val_data, dev, dev_name, amp_dtype, use_scaler, B, T, seed,
+                          init_state=init_state, check_cancel=check_cancel)
+        notes.append("학습률 자동 탐색: " + ", ".join(f"{k:g}→{v:.3f}" for k, v in found["trials"].items())
+                     + f" · {found['lr']:g} 선택")
+        lr = found["lr"]
+
     torch.manual_seed(seed)
     model = build_model(arch)
     if init_state is not None:
         model.load_state_dict(init_state["model"])
     model = model.to(dev)
     model.grad_ckpt = bool(grad_checkpointing)
+    if auto_batch and dev_name == "cuda" and start_state is None:     # VRAM 기반 배치 자동 설정
+        nb, na, bnote = probe_batch(model, T, B, accum, dev, amp_dtype, torch)
+        if (nb, na) != (B, accum):
+            notes.append(bnote)
+            B, accum = nb, na
+    use_compile = (compile_model is True or (compile_model == "auto" and dev_name == "cuda")) \
+        and hasattr(torch, "compile")
+    fwd = model
+    if use_compile:
+        try:
+            fwd = torch.compile(model)
+        except Exception as e:                           # 컴파일 준비 실패 → 일반 실행
+            notes.append(f"torch.compile을 쓰지 못해 일반 실행으로 학습했습니다 ({type(e).__name__}).")
+            use_compile, fwd = False, model
+    sched = (ctx_schedule is True or (ctx_schedule == "auto" and dev_name != "tpu")) and T >= 128 \
+        and start_state is None
     decay = [p for p in model.parameters() if p.dim() >= 2]
     no_decay = [p for p in model.parameters() if p.dim() < 2]
     groups = [{"params": decay, "weight_decay": float(weight_decay)}, {"params": no_decay, "weight_decay": 0.0}]
@@ -801,7 +953,7 @@ def train(data_dir, out_dir, arch: dict | None = None, *, epochs: float = 1.0, b
                   + (f" ({step:,}단계부터 이어서)" if step else ""))
     loss_before = None
     if not step:
-        loss_before = _eval_loss(model, val_data, B, T, eval_batches, torch, dev, amp_dtype, dev_name)
+        loss_before = _eval_loss(model, val_data, min(B, 16), T, eval_batches, torch, dev, amp_dtype, dev_name)
         mon.on_eval(0, loss_before, model) if init_state is not None else None
     history, recent = [], []
     t0 = last_ck = time.time()
@@ -815,15 +967,35 @@ def train(data_dir, out_dir, arch: dict | None = None, *, epochs: float = 1.0, b
             cur_lr = _lr_at(step, total, float(lr), warmup)
             for g in opt.param_groups:
                 g["lr"] = cur_lr
+            frac = step / total
+            T_cur = T if not sched else (max(32, T // 4) if frac < 0.25 else max(32, T // 2) if frac < 0.5 else T)
+            B_cur = max(1, B * T // T_cur)                  # 짧은 문맥에서는 배치를 늘려 토큰 수를 맞춤
             opt.zero_grad(set_to_none=True)
-            for _ in range(accum):
-                x, y = _batch(train_data, B, T, gen, torch, dev)
-                with accel.autocast(dev, amp_dtype):
-                    loss = model(x, y)[1]
-                scaler.scale(loss / accum).backward()
+            try:
+                for _ in range(accum):
+                    x, y = _batch(train_data, B_cur, T_cur, gen, torch, dev)
+                    with accel.autocast(dev, amp_dtype):
+                        loss = fwd(x, y)[1]
+                    scaler.scale(loss / accum).backward()
+            except Exception as e:
+                if accel.is_oom(e) and B > 1:               # 메모리 부족 자동 대응
+                    opt.zero_grad(set_to_none=True)
+                    loss = None
+                    accel.empty_cache(dev)
+                    B, accum = max(1, B // 2), accum * 2
+                    notes.append(f"메모리가 부족해 {step:,}단계에서 배치를 {B}(누적 {accum})로 줄였습니다.")
+                    continue
+                if use_compile and not getattr(train, "_compile_failed", False) and step == step0:
+                    notes.append(f"torch.compile 실행 실패로 일반 실행으로 바꿨습니다 ({type(e).__name__}).")
+                    use_compile, fwd = False, model
+                    opt.zero_grad(set_to_none=True)
+                    continue
+                raise
             scaler.unscale_(opt)
             gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            lv = float(loss.detach().float().cpu()) if dev_name != "tpu" or step % 10 == 0 else 0.0
+            # GPU·TPU는 값을 읽을 때마다 동기화가 일어나 느려지므로 10단계마다만 읽는다
+            sync = dev_name == "cpu" or step % 10 == 0 or step + 1 == total
+            lv = float(loss.detach().float().cpu()) if sync else (recent[-1] if recent else 0.0)
             if mon.check_loss(lv) or use_scaler:      # fp16 스케일러는 inf 기울기 단계를 스스로 건너뛴다
                 scaler.step(opt)
             scaler.update()
@@ -842,7 +1014,7 @@ def train(data_dir, out_dir, arch: dict | None = None, *, epochs: float = 1.0, b
                                        f"epoch {step * tokens_per_step / len(train_data):.2f} · "
                                        f"{tps:,.0f} 토큰/초 · 남은 시간 약 {int(eta // 60)}분")
             if eval_every and step % int(eval_every) == 0 and step < total:
-                vl = _eval_loss(model, val_data, B, T, eval_batches, torch, dev, amp_dtype, dev_name)
+                vl = _eval_loss(model, val_data, min(B, 16), T, eval_batches, torch, dev, amp_dtype, dev_name)
                 history.append({"step": step, "val_loss": vl, "train_loss": sum(recent) / max(1, len(recent))})
                 if mon.on_eval(step, vl, model):
                     stopped_early, stop_reason = True, f"검증 손실이 {mon.patience}번 연속 나아지지 않아 멈춤 (Early Stopping)"
@@ -884,7 +1056,8 @@ def train(data_dir, out_dir, arch: dict | None = None, *, epochs: float = 1.0, b
     hashes = save_model(model, out)
     shutil.copy2(data_dir / "tokenizer.json", out / "tokenizer.json")
     info = {"kind": "slm", "stage": "pretrain", "arch": dict(arch), "preset": arch.get("preset") or "custom",
-            "params": params, "device": dev_name, "precision": prec, "fused_adamw": fused, "steps": step,
+            "params": params, "device": dev_name, "precision": prec, "fused_adamw": fused, "compiled": use_compile,
+            "ctx_schedule": bool(sched), "steps": step,
             "total_steps": total, "epochs_done": round(step * tokens_per_step / len(train_data), 3),
             "epochs": float(epochs), "batch_size": B, "grad_accum": accum, "lr": float(lr),
             "data_dir": str(data_dir), "tokens": meta_ds.get("tokens"), "vocab_size": meta_ds.get("vocab_size"),
@@ -921,7 +1094,18 @@ class GenConfig:
               "frequency_penalty": (0.0, 0.0, 2.0), "presence_penalty": (0.0, 0.0, 2.0),
               "num_beams": (1, 1, 8), "no_repeat_ngram": (0, 0, 20), "seed": (None, None, None)}
 
+    # 생성 프리셋: 사실 위주(정확) · 균형 · 창의. 프리셋 위에 따로 준 값이 우선한다.
+    PRESETS = {"factual": {"temperature": 0.3, "top_p": 0.85, "top_k": 30, "repetition_penalty": 1.15},
+               "balanced": {"temperature": 0.7, "top_p": 0.9, "top_k": 40, "repetition_penalty": 1.1},
+               "creative": {"temperature": 1.0, "top_p": 0.95, "top_k": 80, "repetition_penalty": 1.05}}
+
     def __init__(self, **kw):
+        preset = kw.pop("preset", None)
+        if preset:
+            if preset not in self.PRESETS:
+                raise ValueError(f"알 수 없는 생성 프리셋: {preset} (factual, balanced, creative)")
+            kw = {**self.PRESETS[preset], **{k: v for k, v in kw.items() if v not in (None, "")}}
+        self.preset = preset
         for k, (default, lo, hi) in self.FIELDS.items():
             v = kw.get(k, default)
             if v in (None, "") and k != "seed":
@@ -966,8 +1150,9 @@ def _banned_ngram(seq: list[int], n: int) -> set:
     return out
 
 
-def sample_next(logits, cfg: GenConfig, counts: dict, banned=(), gen=None) -> int:
-    """마지막 위치 logits(1차원) -> 다음 토큰. Temperature · Top-K · Top-P · Min-P · Typical · 벌점."""
+def token_dist(logits, cfg: GenConfig, counts: dict, banned=()):
+    """마지막 위치 logits(1차원) -> 다음 토큰 확률 (Greedy면 가장 높은 토큰 1.0).
+    Temperature · Top-K · Top-P · Min-P · Typical · 벌점 · 금지 토큰."""
     import torch
     logits = logits.float().clone()
     logits = _apply_penalties(logits, counts, cfg)
@@ -975,8 +1160,25 @@ def sample_next(logits, cfg: GenConfig, counts: dict, banned=(), gen=None) -> in
         if 0 <= b < logits.numel():
             logits[b] = -float("inf")
     if cfg.temperature <= 0:                         # Greedy Decoding
-        return int(torch.argmax(logits))
+        out = torch.zeros_like(logits)
+        out[int(torch.argmax(logits))] = 1.0
+        return out
     logits = logits / cfg.temperature
+    if cfg.top_k and cfg.top_k < logits.numel() and cfg.typical_p >= 1.0:
+        # 빠른 길: Top-K 후보(수십 개)만으로 Min-P·Top-P 계산 (어휘 전체를 정렬하지 않음)
+        v, idx = torch.topk(logits, cfg.top_k)              # 내림차순
+        sp = torch.softmax(v, -1)
+        if cfg.min_p > 0:
+            sp = torch.where(sp < sp[0] * cfg.min_p, torch.zeros_like(sp), sp)
+        if cfg.top_p < 1.0:
+            cum = torch.cumsum(sp, 0) / sp.sum().clamp_min(1e-12)
+            sp = torch.where(cum - sp / sp.sum().clamp_min(1e-12) > cfg.top_p, torch.zeros_like(sp), sp)
+        out = torch.zeros_like(logits)
+        tot = sp.sum()
+        if float(tot) <= 0:
+            out[int(idx[0])] = 1.0
+            return out
+        return out.scatter(0, idx, sp / tot)
     if cfg.top_k and cfg.top_k < logits.numel():
         v = torch.topk(logits, cfg.top_k).values[-1]
         logits[logits < v] = -float("inf")
@@ -999,9 +1201,21 @@ def sample_next(logits, cfg: GenConfig, counts: dict, banned=(), gen=None) -> in
         drop = cum - sp / sp.sum().clamp_min(1e-12) > cfg.top_p
         sp[drop] = 0
         probs = torch.zeros_like(probs).scatter(0, si, sp)
-    if float(probs.sum()) <= 0:
-        return int(torch.argmax(logits))
-    return int(torch.multinomial(probs / probs.sum(), 1, generator=gen))
+    tot = probs.sum()
+    if float(tot) <= 0:
+        out = torch.zeros_like(probs)
+        out[int(torch.argmax(logits))] = 1.0
+        return out
+    return probs / tot
+
+
+def sample_next(logits, cfg: GenConfig, counts: dict, banned=(), gen=None) -> int:
+    """마지막 위치 logits(1차원) -> 다음 토큰."""
+    import torch
+    p = token_dist(logits, cfg, counts, banned)
+    if cfg.temperature <= 0:
+        return int(torch.argmax(p))
+    return int(torch.multinomial(p, 1, generator=gen))
 
 
 _SENT_END = ("." , "?", "!", "。", "다.", "요.", "\n")
@@ -1034,13 +1248,17 @@ def _decode(tok, ids) -> str:
         return tok.decode(ids).replace("\ufffd", "")
 
 
-def generate_stream(model, tok, prompt_ids: list[int], cfg: GenConfig, dev=None, stop_token_ids=()):
+def generate_stream(model, tok, prompt_ids: list[int], cfg: GenConfig, dev=None, stop_token_ids=(), draft=None):
     """토큰을 하나씩 만들며 (새 글 조각, 상태) 를 내보낸다. KV Cache 사용. 마지막에 ("", 통계)."""
     import torch
     dev = dev or next(model.parameters()).device
     if cfg.num_beams > 1:
         r = beam_search(model, tok, prompt_ids, cfg, dev, stop_token_ids)
         yield r["text"], {"done": True, **r["stats"]}
+        return
+    if draft is not None and not model.arch.get("window") and not draft.arch.get("window") \
+            and draft.arch["vocab_size"] >= model.arch["vocab_size"] - 8:
+        yield from generate_speculative(model, draft, tok, prompt_ids, cfg, dev, stop_token_ids)
         return
     eos = tok.token_to_id(EOS)
     stops = {eos, *stop_token_ids, *cfg.stop_ids}
@@ -1054,7 +1272,7 @@ def generate_stream(model, tok, prompt_ids: list[int], cfg: GenConfig, dev=None,
     counts: dict[int, int] = {}
     emitted = ""
     reason = "length"
-    with torch.no_grad():
+    with torch.inference_mode():
         logits, cache, pos, ctx = _prefill(model, list(prompt_ids) or [tok.token_to_id(BOS)], dev)
         for i in range(cfg.max_new):
             banned = set(stops) if i < cfg.min_new else set()
@@ -1100,18 +1318,143 @@ def generate_stream(model, tok, prompt_ids: list[int], cfg: GenConfig, dev=None,
                "seconds": round(el, 3)}
 
 
-def generate_text(model, tok, prompt, cfg: GenConfig | None = None, dev=None, stop_token_ids=()) -> dict:
+def generate_text(model, tok, prompt, cfg: GenConfig | None = None, dev=None, stop_token_ids=(), draft=None) -> dict:
     """한 번에 생성 -> {"text", "stats"}. prompt는 글 또는 토큰 목록."""
     cfg = cfg or GenConfig()
     ids = tok.encode(prompt) if isinstance(prompt, str) else list(prompt)
     parts, stats = [], {}
-    for piece, st in generate_stream(model, tok, ids, cfg, dev, stop_token_ids):
+    for piece, st in generate_stream(model, tok, ids, cfg, dev, stop_token_ids, draft):
         if st.get("done"):
             stats = st
         else:
             parts.append(piece)
     text = stats.pop("text", None)
     return {"text": text if text is not None else "".join(parts), "stats": stats}
+
+
+def _trim_cache(cache, n: int):
+    return [(k[:, :, :n], v[:, :, :n]) for k, v in cache] if cache is not None else None
+
+
+def generate_speculative(model, draft, tok, prompt_ids: list[int], cfg: GenConfig, dev=None, stop_token_ids=(),
+                         k: int = 4):
+    """Speculative Decoding: 작은 보조 모델(draft)이 k개를 먼저 추측하고 본 모델이 한 번에 확인한다.
+    받아들이기/다시 뽑기 규칙으로 본 모델이 혼자 만든 것과 같은 분포를 유지한다 (Greedy면 결과가 똑같다).
+    generate_stream과 같은 (조각, 상태)를 내보내고, 마지막 상태에 수락률(accept_rate)을 넣는다."""
+    import torch
+    dev = dev or next(model.parameters()).device
+    ddev = next(draft.parameters()).device
+    eos = tok.token_to_id(EOS)
+    stops = {eos, *stop_token_ids, *cfg.stop_ids}
+    gen = torch.Generator(device="cpu").manual_seed(int(cfg.seed)) if cfg.seed is not None else None
+    T = min(model.arch["seq_len"], draft.arch["seq_len"])
+    t0 = time.time()
+    first = None
+    new: list[int] = []
+    counts: dict[int, int] = {}
+    emitted, reason = "", "length"
+    proposed = accepted = 0
+
+    def prefill(ids):
+        ids = ids[-(T - k - 2):] if len(ids) > T - k - 2 else ids
+        head, last = ids[:-1], ids[-1]
+        tc = dc = None
+        if head:
+            with torch.no_grad():
+                tc = model(torch.tensor([head], device=dev))[2]
+                dc = draft(torch.tensor([head], device=ddev))[2]
+        return tc, dc, len(head), last
+
+    def rand():
+        return float(torch.rand(1, generator=gen)) if gen is not None else float(torch.rand(1))
+
+    def pick(p):
+        if cfg.temperature <= 0:
+            return int(torch.argmax(p))
+        return int(torch.multinomial(p, 1, generator=gen))
+
+    ctx = list(prompt_ids) or [tok.token_to_id(BOS)]
+    tc, dc, pos, last = prefill(ctx)
+    done = False
+    with torch.no_grad():
+        while not done and len(new) < cfg.max_new:
+            if pos + k + 2 >= T:                          # 문맥이 차면 뒤쪽으로 다시 채움
+                tc, dc, pos, last = prefill((ctx + new)[-(T // 2):])
+            n_prop = min(k, cfg.max_new - len(new))
+            # 1) 보조 모델이 n_prop개 추측
+            xs, qs = [], []
+            cnt_d = dict(counts)                              # 벌점 횟수는 한 토큰씩 갱신 (보통 생성과 같게)
+            out, _, dc = draft(torch.tensor([[last]], device=ddev), cache=dc, pos=pos)
+            lg = out[0, -1]
+            for i in range(n_prop):
+                banned = set(stops) if len(new) + i < cfg.min_new else set()
+                banned |= _banned_ngram(ctx[-T:] + new + xs, cfg.no_repeat_ngram)
+                q = token_dist(lg.cpu(), cfg, cnt_d, banned)
+                x = pick(q)
+                xs.append(x)
+                qs.append(q)
+                cnt_d[x] = cnt_d.get(x, 0) + 1
+                if i < n_prop - 1:
+                    out, _, dc = draft(torch.tensor([[x]], device=ddev), cache=dc, pos=pos + 1 + i)
+                    lg = out[0, -1]
+            # 2) 본 모델이 [last, x1..xn]을 한 번에 확인
+            out, _, tc_new = model(torch.tensor([[last] + xs], device=dev), cache=tc, pos=pos)
+            L = out[0]
+            n_acc, extra = 0, None
+            cnt_v = dict(counts)
+            for i, x in enumerate(xs):
+                banned = set(stops) if len(new) + i < cfg.min_new else set()
+                banned |= _banned_ngram(ctx[-T:] + new + xs[:i], cfg.no_repeat_ngram)
+                p = token_dist(L[i].cpu(), cfg, cnt_v, banned)
+                q = qs[i]
+                if rand() < min(1.0, float(p[x]) / max(1e-12, float(q[x]))):
+                    n_acc += 1
+                    cnt_v[x] = cnt_v.get(x, 0) + 1
+                    continue
+                resid = (p - q).clamp_min(0)                 # 거절: 차이 분포에서 다시 뽑기
+                extra = pick(resid / resid.sum()) if float(resid.sum()) > 0 else pick(p)
+                break
+            if extra is None:                                # 모두 받아들임: 본 모델로 하나 더
+                banned = set(stops) if len(new) + n_acc < cfg.min_new else set()
+                banned |= _banned_ngram(ctx[-T:] + new + xs, cfg.no_repeat_ngram)
+                extra = pick(token_dist(L[n_acc].cpu(), cfg, cnt_v, banned))
+            proposed += len(xs)
+            accepted += n_acc
+            block = xs[:n_acc] + [extra]
+            # 캐시 되돌리기: 본 모델·보조 모델 모두 last + 받아들인 토큰까지
+            keep = pos + 1 + n_acc
+            tc = _trim_cache(tc_new, keep)
+            if n_acc == n_prop and n_prop > 0:               # 보조 모델은 마지막 추측을 아직 안 넣었다
+                _, _, dc = draft(torch.tensor([[xs[-1]]], device=ddev), cache=dc, pos=pos + n_prop)
+            dc = _trim_cache(dc, keep)
+            pos = keep
+            for t in block:
+                if first is None:
+                    first = time.time() - t0
+                if t in stops:
+                    reason, done = "stop", True
+                    break
+                new.append(t)
+                counts[t] = counts.get(t, 0) + 1
+                if len(new) >= cfg.max_new:
+                    done = True
+                    break
+                if _repeating(new):                          # 한 토큰씩 확인해 보통 생성과 같은 곳에서 멈춤
+                    reason, done = "repeat", True
+                    break
+            last = block[-1]
+            text = _decode(tok, new)
+            hit = next((s_ for s_ in cfg.stop if s_ in text), None)
+            if hit:
+                text, reason, done = text[:text.index(hit)], "stop_string", True
+            if len(text) > len(emitted) and text.startswith(emitted):
+                yield text[len(emitted):], {"done": False}
+                emitted = text
+    el = max(1e-6, time.time() - t0)
+    yield "", {"done": True, "text": emitted, "tokens": len(new), "finish_reason": reason,
+               "tokens_per_sec": round(len(new) / el, 1), "first_token_sec": round(first or el, 3),
+               "seconds": round(el, 3), "speculative": True,
+               "accept_rate": round(accepted / max(1, proposed), 3)}
 
 
 def beam_search(model, tok, prompt_ids, cfg: GenConfig, dev, stop_token_ids=()) -> dict:
@@ -1161,8 +1504,29 @@ _CACHE: dict = {}
 _LOCK = threading.Lock()
 
 
-def load(model_dir):
-    key = str(Path(model_dir).resolve())
+def load(model_dir, int8: bool = False):
+    """모델 불러오기 (최근 것 캐시). int8=True면 CPU 동적 양자화(Linear → qint8) 모델."""
+    key = str(Path(model_dir).resolve()) + ("#int8" if int8 else "")
+    if int8:
+        with _LOCK:
+            if key in _CACHE:
+                return _CACHE[key]
+        import copy
+        import torch
+        m, tok = load(model_dir)
+        try:
+            import warnings
+            qd = getattr(getattr(torch, "ao", torch), "quantization").quantize_dynamic
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                qm = qd(copy.deepcopy(m).cpu().eval(), {torch.nn.Linear}, dtype=torch.qint8)
+        except (AttributeError, RuntimeError, ImportError, NotImplementedError):   # INT8을 못 쓰는 torch → FP32
+            qm = m
+        with _LOCK:
+            if len(_CACHE) >= 4:
+                _CACHE.pop(next(iter(_CACHE)))
+            _CACHE[key] = (qm, tok)
+        return qm, tok
     with _LOCK:
         if key in _CACHE:
             return _CACHE[key]
@@ -1171,7 +1535,7 @@ def load(model_dir):
         model.load_state_dict(st["model"])
         model.eval()
         tok = load_tokenizer(Path(model_dir) / "tokenizer.json")
-        if len(_CACHE) >= 2:
+        if len(_CACHE) >= 4:
             _CACHE.pop(next(iter(_CACHE)))
         _CACHE[key] = (model, tok)
         return model, tok

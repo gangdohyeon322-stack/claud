@@ -83,6 +83,19 @@ def _bool(v) -> bool:
     return bool(v)
 
 
+def _compile_value(v):
+    """torch.compile 설정: auto(CUDA만) | True | False."""
+    if isinstance(v, str) and v.strip().lower() == "auto":
+        return "auto"
+    return _bool(v)
+
+
+def _auto_bool(v):
+    if isinstance(v, str) and v.strip().lower() == "auto":
+        return "auto"
+    return _bool(v)
+
+
 def _nonneg(value, name: str) -> float:
     """0 이상의 숫자 (빈 값은 0)."""
     if value in (None, ""):
@@ -778,6 +791,12 @@ class App:
                                             "early_stop_patience", 0, 1000),
                 "max_tokens": _int(p.get("max_tokens"), 0, "max_tokens", 0) or None,
                 "grad_checkpointing": _bool(p.get("grad_checkpointing", st.get("grad_checkpointing", False))),
+                "compile": _compile_value(p.get("compile", st.get("compile", "auto"))),
+                "auto_batch": _bool(p.get("auto_batch", st.get("auto_batch", True))),
+                "ctx_schedule": _auto_bool(p.get("ctx_schedule", st.get("ctx_schedule", "auto"))),
+                "lr_search": _bool(p.get("lr_search", st.get("lr_search", False))),
+                "quality_filter": _bool(p.get("quality_filter", st.get("quality_filter", True))),
+                "near_dup": _bool(p.get("near_dup", st.get("near_dup", True))),
                 "init": init, "estimate": slm.estimate(arch), "threads": self._threads(p),
                 "device": self._train_device(p), "resume": resume}
 
@@ -797,7 +816,8 @@ class App:
             texts = (d["text"] for d in self.db.iter_documents())   # 문서 단위 (긴 문서는 slm.sections로 나눔)
             data = slm.prepare(texts, self.cfg.datasets_dir, plan["vocab_size"],
                                progress=_sub(ctx.progress, 0.0, 0.15), check_cancel=ctx.check_cancel,
-                               tokenizer_from=plan["init"]["path"] if plan["init"] else None)
+                               tokenizer_from=plan["init"]["path"] if plan["init"] else None,
+                               quality=plan["quality_filter"], near_dup=plan["near_dup"])
             self.db.notify("info", "SLM 데이터 준비 완료",
                            f"토큰 {sum(data['tokens'].values()):,}개 (학습 {data['tokens']['train']:,}) · "
                            f"글자/토큰 {data['chars_per_token']} · 중복 제거 {data['cleaning']['duplicates']:,}건",
@@ -812,6 +832,8 @@ class App:
                              checkpoint_steps=plan["checkpoint_steps"], early_stop_patience=plan["early_stop_patience"],
                              max_tokens=plan["max_tokens"], grad_checkpointing=plan["grad_checkpointing"],
                              init_from=plan["init"]["path"] if plan["init"] else None,
+                             compile_model=plan["compile"], auto_batch=plan["auto_batch"],
+                             ctx_schedule=plan["ctx_schedule"], lr_search=plan["lr_search"],
                              progress=_sub(ctx.progress, 0.15 if data and not data.get("reused") else 0.0, 1.0),
                              check_cancel=ctx.check_cancel)
         except Cancelled:
@@ -990,6 +1012,8 @@ class App:
     def slm_gen_config(self, body: dict | None = None):
         """생성 설정: 설정 chatbot.generation → 요청 값 (범위 밖은 잘라냄)."""
         base = dict(((self.cfg["chatbot"] or {}).get("generation")) or {})
+        if body and body.get("preset"):            # 프리셋을 고르면 설정 값 대신 프리셋 + 요청 값
+            base = {"preset": body["preset"], **{k: v for k, v in base.items() if k in ("max_new", "stop")}}
         for k in list(_mod("slm").GenConfig.FIELDS) + ["stop"]:
             if body and body.get(k) not in (None, ""):
                 base[k] = body[k]
@@ -1005,9 +1029,20 @@ class App:
         c = self.cfg["chatbot"] or {}
         msgs = chat.clean_messages(messages, int(c.get("max_history") or chat.MAX_HISTORY))
         m = self._pick_model(model_id, SLM_KINDS, "slm")
-        model, tok = _mod("slm").load(m["path"])
-        system = str((body or {}).get("system") or "").strip()[:2000] or chat.system_prompt(chat.persona(c))
-        return m, model, tok, msgs, system, self.slm_gen_config(body)
+        b = body or {}
+        int8 = _bool(b["int8"]) if "int8" in b else _bool(c.get("int8", False))     # CPU INT8 추론
+        slm = _mod("slm")
+        model, tok = slm.load(m["path"], int8=int8)
+        system = str(b.get("system") or "").strip()[:2000] or chat.system_prompt(chat.persona(c))
+        cfg = self.slm_gen_config(body)
+        did = b.get("draft_model_id") if "draft_model_id" in b else c.get("draft_model_id")
+        if did not in (None, "", 0, "0") and str(did) != str(m["id"]):               # Speculative Decoding
+            d = self._pick_model(did, SLM_KINDS, "slm")
+            draft, dtok = slm.load(d["path"], int8=int8)
+            if dtok.get_vocab_size() != tok.get_vocab_size() or dtok.merges != tok.merges:
+                raise ValueError("보조 모델은 같은 토크나이저를 쓰는 자체 언어 모델이어야 합니다 (같은 데이터로 학습).")
+            cfg.draft = draft
+        return m, model, tok, msgs, system, cfg
 
     def plan_lora(self, p: dict) -> dict:
         lt = self.cfg["lora_training"]

@@ -1739,6 +1739,9 @@ $("#slm-form").addEventListener("submit", async (e) => {
   if (maxtok) body.max_tokens = maxtok;
   if ($("#slm-init").value) body.init_from_model_id = Number($("#slm-init").value);
   if ($("#slm-gckpt").checked) body.grad_checkpointing = true;
+  if ($("#slm-lrsearch").checked) body.lr_search = true;
+  if (!$("#slm-quality").checked) { body.quality_filter = false; body.near_dup = false; }
+  if (!$("#slm-fast").checked) { body.compile = false; body.auto_batch = false; body.ctx_schedule = false; }
   const dev = selDevice("#slm-device");
   if (dev) body.device = dev;
   try { const r = await post("/api/train/slm", body); jobToast(`자체 언어 모델 학습 작업 #${r.job_id} 시작.`); } catch (err) { toast(err.message, 7000); }
@@ -1859,6 +1862,10 @@ function fillChatModels() {
     list.map((m) => `<option value="${esc(m.id)}">#${esc(m.id)} ${esc(m.name)}${m.stage === "sft" ? " · 대화" : ""}</option>`).join("");
   if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
   $("#chat-engine").value = CHAT.engine;
+  const dsel = $("#g-draft"), dcur = dsel.value;
+  dsel.innerHTML = '<option value="">사용 안 함</option>' + (((CHAT.info || {}).models) || []).filter((m) => m.kind === "slm")
+    .map((m) => `<option value="${esc(m.id)}">#${esc(m.id)} ${esc(m.name)}</option>`).join("");
+  if ([...dsel.options].some((o) => o.value === dcur)) dsel.value = dcur;
   $("#chat-gen").hidden = CHAT.engine !== "slm";
   $("#chat-reason-row").hidden = CHAT.engine !== "slm";
   $("#chat-context").closest("label").hidden = CHAT.engine === "slm";
@@ -1881,6 +1888,13 @@ function genSettings() {
   if (stop.length) out.stop = stop;
   const sys = $("#g-system").value.trim();
   if (sys) out.system = sys;
+  const preset = $("#g-preset").value;
+  if (preset) {                             // 프리셋이면 샘플링 값은 프리셋을 따른다 (길이·종료만 유지)
+    for (const k of ["temperature", "top_k", "top_p", "repetition_penalty"]) delete out[k];
+    out.preset = preset;
+  }
+  out.int8 = $("#g-int8").checked;
+  if ($("#g-draft").value) out.draft_model_id = Number($("#g-draft").value);
   return out;
 }
 // 답변 안의 ``` 코드 블록과 `인라인 코드`를 보기 좋게 (그 밖은 글 그대로)
@@ -1920,7 +1934,7 @@ function renderChat() {
   $("#chat-copy").hidden = CHAT.busy || !hasAns;
   $("#chat-export").hidden = CHAT.busy || !CHAT.msgs.length;
   const st = CHAT.stats;
-  $("#chat-stats").textContent = st && st.tokens != null ? `${st.tokens}토큰 · ${st.tokens_per_sec}토큰/초 · 첫 토큰 ${st.first_token_sec ?? "-"}초${st.finish_reason === "repeat" ? " · 반복 감지로 멈춤" : ""}${st.trimmed ? " · 앞 대화 일부 생략" : ""}` : "";
+  $("#chat-stats").textContent = st && st.tokens != null ? `${st.tokens}토큰 · ${st.tokens_per_sec}토큰/초 · 첫 토큰 ${st.first_token_sec ?? "-"}초${st.finish_reason === "repeat" ? " · 반복 감지로 멈춤" : ""}${st.speculative ? ` · 보조 모델 수락률 ${Math.round((st.accept_rate || 0) * 100)}%` : ""}${st.trimmed ? " · 앞 대화 일부 생략" : ""}` : "";
 }
 // 자체 언어 모델: 실시간 스트리밍 (NDJSON). 중단 버튼은 요청을 끊는다.
 async function streamChat(body, target) {
