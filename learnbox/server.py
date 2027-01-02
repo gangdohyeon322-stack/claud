@@ -802,6 +802,14 @@ def make_handler(app: App, sessions: Sessions):
             lt["amp"] = amp_value(lt["amp"], "LoRA 정밀도(lora_training.amp)")
         if isinstance(lt, dict) and "use_chat" in lt:
             lt["use_chat"] = bool(lt["use_chat"])
+        st = body.get("slm_training")
+        if isinstance(st, dict):   # 자체 언어 모델 기본값: 켬/끔(+auto)만 받는다
+            for k in ("auto_batch", "lr_search", "quality_filter", "near_dup", "grad_checkpointing"):
+                if k in st:
+                    st[k] = bool(st[k])
+            for k in ("compile", "ctx_schedule"):
+                if k in st and st[k] != "auto":
+                    st[k] = bool(st[k])
         if "chatbot" in body:   # 챗봇 이름·소개·말투 (길이 제한, 잘못된 값은 400)
             from .chat import check_persona
             body["chatbot"] = check_persona(body["chatbot"])

@@ -96,8 +96,8 @@ def check_persona(value: dict, prefix: str = "chatbot") -> dict:
             try:
                 g = GenConfig(**v)
                 out[k] = {x: y for x, y in g.to_dict().items() if x in v}
-                if v.get("preset"):
-                    out[k]["preset"] = v["preset"]
+                if "preset" in v:                  # ""이면 프리셋 해제 (저장된 값을 덮어씀)
+                    out[k]["preset"] = str(v["preset"] or "")
             except (TypeError, ValueError):
                 raise ValueError(f"'{prefix}.generation' 값이 올바르지 않습니다.") from None
         elif k in ("max_history", "max_new_tokens"):

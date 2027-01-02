@@ -1012,6 +1012,10 @@ class App:
     def slm_gen_config(self, body: dict | None = None):
         """생성 설정: 설정 chatbot.generation → 요청 값 (범위 밖은 잘라냄)."""
         base = dict(((self.cfg["chatbot"] or {}).get("generation")) or {})
+        if base.get("preset"):                     # 설정에 프리셋이 있으면 샘플링 값은 프리셋을 따른다
+            base = {"preset": base["preset"], **{k: v for k, v in base.items() if k in ("max_new", "stop")}}
+        else:
+            base.pop("preset", None)
         if body and body.get("preset"):            # 프리셋을 고르면 설정 값 대신 프리셋 + 요청 값
             base = {"preset": body["preset"], **{k: v for k, v in base.items() if k in ("max_new", "stop")}}
         for k in list(_mod("slm").GenConfig.FIELDS) + ["stop"]:

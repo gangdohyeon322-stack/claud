@@ -1870,6 +1870,13 @@ function fillChatModels() {
   $("#chat-reason-row").hidden = CHAT.engine !== "slm";
   $("#chat-context").closest("label").hidden = CHAT.engine === "slm";
 }
+function slmCleaning(i) {
+  const c = ((i.data || {}).cleaning) || null;
+  if (!c) return null;
+  const q = c.quality || {};
+  const langs = Object.entries(q.languages || {}).map(([k, v]) => `${k} ${fmtNum(v)}`).join(", ");
+  return `중복 ${fmtNum(c.duplicates || 0)} · 유사 ${fmtNum(q.near_duplicates || 0)} · 저품질 ${fmtNum(q.low_quality || 0)} 제거 · 남은 문서 ${fmtNum(c.docs || 0)}${langs ? ` (${langs})` : ""}`;
+}
 function reasoningHtml(r) {
   if (!r) return "";
   const head = `<span class="badge">${esc({ low: "Thinking Low", medium: "Thinking Medium", high: "Thinking High", xhigh: "Thinking Extra High" }[r.mode] || r.mode)}</span>${r.uncertain ? ' <span class="badge">불확실</span>' : ""}${r.abstained ? ' <span class="badge">답변 보류</span>' : ""}`;
@@ -2694,6 +2701,12 @@ function infoList(m) {
     ["검증 손실 (전 → 후)", i.val_loss != null ? `${fmtLoss(i.val_loss_before)} → ${fmtLoss(i.val_loss)}${i.val_ppl ? ` · PPL ${i.val_ppl}` : ""}` : null],
     ["테스트 손실", i.test_loss != null ? `${fmtLoss(i.test_loss)}${i.test_ppl ? ` · PPL ${i.test_ppl}` : ""}` : null],
     ["정밀도", i.precision || null],
+    ["배치 × 누적", i.batch_size ? `${i.batch_size} × ${i.grad_accum ?? 1}` : null],
+    ["학습률", i.lr != null ? `${i.lr}${(i.notes || []).some((n) => String(n).includes("학습률 자동 탐색")) ? " (자동 탐색)" : ""}` : null],
+    ["속도 최적화", i.compiled != null || i.ctx_schedule != null ? [i.compiled ? "torch.compile" : null, i.ctx_schedule ? "문맥 점진 확장" : null, i.fused_adamw ? "Fused AdamW" : null].filter(Boolean).join(" · ") || "없음" : null],
+    ["학습 속도", i.tokens_per_sec ? `${fmtNum(Math.round(i.tokens_per_sec))} 토큰/초` : null],
+    ["최적 가중치", i.best_step != null ? `${fmtNum(i.best_step)}단계` : null],
+    ["자료 정리", slmCleaning(i)],
   ] : kind === "tiny" ? [
     ["크기", i.preset ? presetLabel(i.preset) : null],
     ["구조", a ? `차원 ${a.d_model} · 층 ${a.n_layer} · 헤드 ${a.n_head} · 문맥 ${a.seq_len} · 글자 ${a.vocab_size}` : null],
@@ -3108,6 +3121,21 @@ async function loadAdmin() {
     $("#s-emb-enabled").checked = !!em.enabled;
     $("#s-emb-model").value = em.model || "";
     setVal("#s-cpu-threads", s.cpu_threads || 0);
+    const stt = s.slm_training || {}, cb = s.chatbot || {};
+    const tri = (v) => (v === "auto" || v == null ? "auto" : v ? "on" : "off");
+    $("#s-slm-compile").value = tri(stt.compile);
+    $("#s-slm-ctx").value = tri(stt.ctx_schedule);
+    $("#s-slm-autobatch").checked = stt.auto_batch !== false;
+    $("#s-slm-lrsearch").checked = !!stt.lr_search;
+    $("#s-slm-quality").checked = stt.quality_filter !== false;
+    $("#s-slm-neardup").checked = stt.near_dup !== false;
+    $("#s-slm-preset").value = ((cb.generation || {}).preset) || "";
+    $("#s-slm-int8").checked = !!cb.int8;
+    await loadModelsList();
+    const ds = $("#s-slm-draft");
+    ds.innerHTML = '<option value="">사용 안 함</option>' + S.models.filter((m) => m.kind === "slm")
+      .map((m) => `<option value="${num(m.id)}">#${num(m.id)} ${esc(m.name)}</option>`).join("");
+    ds.value = cb.draft_model_id ? String(cb.draft_model_id) : "";
     const al = s.autolearn || {};
     $("#s-al-target").value = al.results_export_target || "";
     $("#s-al-outside").checked = !!al.train_outside_window;
@@ -3163,6 +3191,14 @@ $("#save-settings").addEventListener("click", async () => {
       effort: $("#s-online-effort").value },
     embeddings: { enabled: $("#s-emb-enabled").checked, model: $("#s-emb-model").value.trim() },
     cpu_threads: Number($("#s-cpu-threads").value) || 0,
+    slm_training: {
+      compile: { auto: "auto", on: true, off: false }[$("#s-slm-compile").value],
+      ctx_schedule: { auto: "auto", on: true, off: false }[$("#s-slm-ctx").value],
+      auto_batch: $("#s-slm-autobatch").checked, lr_search: $("#s-slm-lrsearch").checked,
+      quality_filter: $("#s-slm-quality").checked, near_dup: $("#s-slm-neardup").checked,
+    },
+    chatbot: { generation: { preset: $("#s-slm-preset").value }, int8: $("#s-slm-int8").checked,
+      draft_model_id: $("#s-slm-draft").value ? Number($("#s-slm-draft").value) : null },
     autolearn: { results_export_target: $("#s-al-target").value.trim(), train_outside_window: $("#s-al-outside").checked,
       max_pages_per_hour: Number($("#s-al-maxhour").value) || 1, formats },
     training_checkpoint: ckpt.value,
