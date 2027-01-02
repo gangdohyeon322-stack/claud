@@ -81,6 +81,7 @@
         <legend class="sr-only">답변 엔진</legend>
         <label><input type="radio" name="engine" value="search" checked><span>검색만</span></label>
         <label><input type="radio" name="engine" value="tiny"><span>소형 AI</span></label>
+        <label><input type="radio" name="engine" value="slm"><span>자체 언어</span></label>
         <label><input type="radio" name="engine" value="lora"><span>LoRA</span></label>
         <label><input type="radio" name="engine" value="onboard"><span>온보드</span></label>
         <label><input type="radio" name="engine" value="online"><span>온라인</span></label>
@@ -450,6 +451,32 @@
         </label>
         <div id="tiny-estimate" class="estimate" aria-live="polite"></div>
         <button type="submit" id="tiny-start">소형 AI 모델 학습 시작</button>
+      </form>
+    </div>
+
+    <div class="card admin-only" id="slm-card">
+      <h3>자체 언어 모델 학습 (SLM)</h3>
+      <p class="muted small">외부 AI 모델·API 없이 모은 자료만으로 처음부터 학습합니다. 정제·중복 제거 → 학습 95% / 검증 4% / 테스트 1% 분할 → 자체 BPE 토크나이저(어휘 8,192) → 실제 토큰 수 측정 → Decoder-only Transformer(RoPE · RMSNorm · SwiGLU · KV 헤드 공유) 학습 순서로 진행합니다. 정밀도는 장치로 정해집니다: T4 GPU FP16 · TPU BF16 · CPU FP32. 500만~1,000만 파라미터부터 1~3 Epoch로 검증하세요.</p>
+      <form id="slm-form">
+        <label>크기
+          <select id="slm-preset">
+            <option value="slm-5m">slm-5m · 약 650만 (레이어 6 · 은닉 256 · 헤드 4 · KV 2) — 시험 학습</option>
+            <option value="slm-10m">slm-10m · 약 960만 (은닉 320) — 소형 언어 모델</option>
+            <option value="slm-20m">slm-20m · 약 2,100만 (은닉 512 · 헤드 8) — 성능 비교</option>
+          </select>
+        </label>
+        <div class="grid2">
+          <label>Epoch <input id="slm-epochs" type="number" min="0.01" max="100" step="0.1" value="1"></label>
+          <label>학습률 <input id="slm-lr" type="number" min="0.000001" step="0.0001" value="0.0003"></label>
+          <label>배치 크기 <input id="slm-batch" type="number" min="1" max="1024" step="1" value="16"></label>
+          <label>누적 단계 <input id="slm-accum" type="number" min="1" max="256" step="1" value="4"></label>
+          <label>문맥 길이 <input id="slm-seq" type="number" min="32" max="4096" step="32" value="512"></label>
+          <label>어휘 크기 <input id="slm-vocab" type="number" min="512" max="65535" step="512" value="8192"></label>
+        </div>
+        <label>장치
+          <select id="slm-device"><option value="auto">자동</option><option value="cuda">GPU</option><option value="tpu">TPU</option><option value="xpu">Intel Arc</option><option value="mps">Mac</option><option value="cpu">CPU</option></select>
+        </label>
+        <button type="submit" id="slm-start">자체 언어 모델 학습 시작</button>
       </form>
     </div>
 

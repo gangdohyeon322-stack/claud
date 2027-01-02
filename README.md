@@ -132,6 +132,7 @@ LearnBox 실행 중: http://127.0.0.1:8750
 |---|---|---|---|
 | **검색만** | PC | 없음 | 핵심 문장을 출처와 함께 보여 줌. 가장 정확하고 가볍다 |
 | **소형 AI 모델** | PC | `requirements-train.txt`, 학습한 소형 모델 | 내 자료만으로 **처음부터** 학습한 글자 단위 GPT. 가장 알맞은 문장에 이어서 글을 씀. 문체는 닮지만 **사실을 지어낼 수 있음** |
+| **자체 언어 모델** | PC | `requirements-train.txt`, 학습한 SLM | 자체 BPE + Transformer를 내 자료만으로 처음부터 학습. 가장 알맞은 문장에 이어 씀. **사실을 지어낼 수 있음** |
 | **LoRA 모델** | PC | `requirements-train.txt`, 학습한 LoRA 어댑터 | 공개 모델(Qwen2.5) + 내 자료 추가 학습. 검색된 자료를 근거로 질문에 답하고 인용 번호를 붙임. CPU에서는 느림 |
 | **온보드 모델** | **휴대폰/PC 브라우저 안** | 모델과 자료 사본을 기기에 저장 | **인터넷 없이** 동작. 기기 안 검색 + 소형 AI 모델 이어 쓰기. 처음 한 번 실행 엔진(onnxruntime-web)을 인터넷에서 받음 |
 | **온라인 모델** | Anthropic 서버 | API 키 | 검색된 자료만 근거로 답하고 **문장별 인용**을 붙임. 가장 똑똑하지만 **자료 일부가 외부로 전송되고 비용이 듦** ([온라인 모델 설정](#온라인-모델-설정-claude-api) 참고) |
@@ -168,6 +169,26 @@ LearnBox 실행 중: http://127.0.0.1:8750
 - 학습한 모델은 `model.pt`(PyTorch), `model.onnx`(fp32), `model.int8.onnx`(int8, 약 1/3 크기), `vocab.json`, `info.json`으로 저장됩니다. ONNX는 만든 뒤 PyTorch 결과와 비교해 검증합니다.
 - **이어 학습**: 모델을 고르면 그 모델에서 이어서 학습합니다(구조가 같아야 하고 단계 수가 누적됩니다). 새로 나타난 글자는 `<unk>`로 처리됩니다.
 - **한계**: 글자 단위 작은 모델이라 수집 자료의 문체를 흉내 내는 수준입니다. 사실 확인은 검색 결과(출처)를 보세요.
+
+### 자체 언어 모델 (SLM, 외부 모델·API 없음)
+
+[학습] 탭의 **자체 언어 모델 학습 (SLM)** 또는 `train-slm` 명령. 모은 자료만으로 토크나이저와 모델을 모두 처음부터 학습합니다.
+
+순서: 정제(유니코드 NFC·제어 문자·공백 정리) → 중복 제거(공백 차이 무시, 긴 문서는 2만 자 구간으로 나눔) → **학습 95% / 검증 4% / 테스트 1%** (문서 단위) → **자체 바이트 수준 BPE**(어휘 8,192, 학습 분할로만 학습, `learnbox/bpe.py` 순수 파이썬) → 실제 토큰 수 측정 → 학습 → 검증·테스트 손실과 예시 생성.
+
+| 크기 | 레이어/은닉/헤드/KV 헤드/문맥/어휘 | 파라미터 | 용도 |
+|---|---|---|---|
+| `slm-5m` (기본) | 6 / 256 / 4 / 2 / 512 / 8192 | 약 652만 | 시험 학습 |
+| `slm-10m` | 6 / 320 / 4 / 2 / 512 / 8192 | 약 963만 | 소형 언어 모델 |
+| `slm-20m` | 6 / 512 / 8 / 2 / 512 / 8192 | 약 2,111만 | 성능 비교 |
+
+- 구조: Decoder-only Transformer, RoPE, RMSNorm, SwiGLU(FFN = 8/3·은닉), KV 헤드 공유(GQA), 입력·출력 임베딩 공유.
+- 학습: AdamW(β 0.9/0.95, weight decay 0.1), 초기 학습률 3e-4(워밍업 2% 후 코사인으로 1/10까지), 배치 16 × 누적 4 × 문맥 512 = 단계당 32,768토큰, **Epoch 단위**(기본 1, 1~3부터 검증).
+- 정밀도는 장치로 정해집니다: **T4 GPU FP16**(혼합 정밀도) · bf16 지원 GPU BF16 · **TPU BF16** · **CPU FP32**.
+- 결과: `models/slm-…/model.pt`, `tokenizer.json`, `info.json`(토큰 수·검증/테스트 손실·퍼플렉시티·예시 생성). 데이터는 `datasets/slm-data-…/`(`train.bin`·`val.bin`·`test.bin`·`meta.json`)에 남아 `--data-dir`로 다시 쓸 수 있습니다.
+- 중간 저장: `checkpoint_minutes`(기본 10분)마다 `checkpoints/slm-job-<번호>`에 저장. 실패·중단되면 `--resume-checkpoint 폴더`로 이어서 합니다.
+- 질문: 답변 방식 **자체 언어**를 고르면 가장 알맞은 문장에 이어 씁니다(사실 확인은 출처). 모델 카드에서 **PC에서 생성**도 됩니다.
+- 권장 순서: slm-5m로 시험 → slm-10m → 검증 손실·문장 비교 → 필요하면 slm-20m. 자료 7,800만 자(토큰 약 2,000만~5,000만) 기준으로 5,000만 파라미터 이상은 데이터가 부족합니다.
 
 ### LoRA 학습 (공개 모델 + 내 자료)
 
@@ -458,11 +479,12 @@ python -m learnbox ingest <파일 또는 폴더>
 python -m learnbox search "검색어" [--sources file,link] [--mode hybrid|keyword|semantic] [--limit N] [--offset N]
 python -m learnbox chat [--model-id N] [--no-context] [-m "메시지" ...]
 python -m learnbox build-chat [--no-qa]
-python -m learnbox ask "질문" [--engine search|tiny|lora|online] [--model-id N]
+python -m learnbox ask "질문" [--engine search|tiny|slm|lora|online] [--model-id N]
 python -m learnbox estimate [--preset nano|mini|small|base|large|custom] [--d-model N --n-layer N --n-head N --seq-len N --vocab-size N] [--batch-size N] [--device 장치]
 python -m learnbox estimate --kind lora [--base-model ID] [--lora-r N] [--seq-len N] [--batch-size N] [--device 장치]
 python -m learnbox device [--json]
 python -m learnbox train-tiny [--preset ...] [--d-model ...] [--steps N] [--batch-size N] [--lr X] [--resume 모델번호] [--checkpoint-minutes N] [--device 장치]
+python -m learnbox train-slm [--preset slm-5m|slm-10m|slm-20m] [--epochs X] [--batch-size N] [--grad-accum N] [--lr X] [--seq-len N] [--vocab-size N] [--data-dir 폴더] [--resume-checkpoint 폴더] [--max-seconds N] [--checkpoint-minutes N] [--device 장치]
 python -m learnbox train-lora [--base-model ID] [--lora-r N] [--max-steps N] [--seq-len N] [--resume 모델번호] [--no-qa] [--checkpoint-minutes N] [--device 장치] [--amp auto|fp16|off|fp32]
 python -m learnbox jobs [--limit N] | resume-job <작업 번호> [--device 장치]
 python -m learnbox index-embeddings

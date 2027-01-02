@@ -23,14 +23,16 @@ from .fetcher import Fetcher
 from .jobs import PAUSABLE_KINDS, AutoCollector, Cancelled, JobManager, canonical_kind
 from .timegate import describe, is_allowed, next_allowed
 
-ENGINES = ("search", "tiny", "lora", "online")
+ENGINES = ("search", "tiny", "slm", "lora", "online")
 CKPT_KIND = {"train_tiny": "tiny", "train_lora": "lora"}     # 작업 종류 -> 체크포인트 meta["kind"]
 LIVE_STATUSES = ("queued", "running", "paused")
 ARCH_KEYS = ("d_model", "n_layer", "n_head", "seq_len", "vocab_size")
 TINY_KINDS = ("tiny", "mobile")   # 'mobile'은 예전 이름 (DB가 시작할 때 tiny로 바꾼다)
 LORA_KINDS = ("lora", "pc")
+SLM_KINDS = ("slm",)
 NO_MODEL_MSG = {"tiny": "학습한 소형 AI 모델이 없습니다. [학습] 탭에서 소형 AI 모델을 학습하세요.",
-                "lora": "학습한 LoRA 모델이 없습니다. [학습] 탭에서 LoRA 모델을 학습하세요."}
+                "lora": "학습한 LoRA 모델이 없습니다. [학습] 탭에서 LoRA 모델을 학습하세요.",
+                "slm": "학습한 자체 언어 모델(SLM)이 없습니다. [학습] 탭에서 자체 언어 모델을 학습하세요."}
 
 
 class LbwInvalid(ValueError):
@@ -111,7 +113,7 @@ def _same_path(a, b) -> bool:
         return str(a) == str(b)
 
 
-_MODEL_DIR_RE = re.compile(r"^(tiny|lora)-\d{8}-\d{6}(-\d+)?$")    # _new_model_dir가 만드는 이름
+_MODEL_DIR_RE = re.compile(r"^(tiny|lora|slm)-\d{8}-\d{6}(-\d+)?$")    # _new_model_dir가 만드는 이름
 _RESUMABLE_HINT = re.compile(r"\s*·\s*이어서 재개할 수 있습니다 \([^)]*\)\s*$")
 _RESUMED_BY = re.compile(r"\s*·?\s*작업 #\d+\(으\)로 이어서 재개함\s*$")
 STATUS_KO = {"queued": "대기", "running": "진행 중", "paused": "일시정지", "done": "완료", "failed": "실패",
@@ -142,6 +144,7 @@ class App:
             "build_chat": self._build_chat,
             "train_tiny": self._train_tiny,
             "train_lora": self._train_lora,
+            "train_slm": self._train_slm,
             "autolearn_train": self._autolearn_train,
             "finalize_learning": self._finalize_learning,
             "export": self._export,
@@ -715,6 +718,83 @@ class App:
                        {"kind": "train_tiny", "model_id": info["model_id"]})
         return info
 
+    def plan_slm(self, p: dict) -> dict:
+        """자체 언어 모델(SLM) 학습 요청 검사 -> 구조·학습 설정 (잘못되면 한국어 ValueError)."""
+        st, slm = dict(self.cfg.get("slm_training") or {}), _mod("slm")
+        d = slm.TRAIN_DEFAULTS
+        resume = str(p.get("resume_checkpoint") or "").strip() or None
+        if resume and slm.read_checkpoint_meta(resume) is None:
+            raise ValueError(f"이어서 할 SLM 체크포인트가 없습니다: {resume}")
+        vocab = _int(p.get("vocab_size"), st.get("vocab_size") or d["vocab_size"], "vocab_size", 512, 65535)
+        arch = slm.resolve_arch(str(p.get("preset") or st.get("preset") or d["preset"]),
+                                {**{k: p.get(k) for k in ("d_model", "n_layer", "n_head", "n_kv_head", "seq_len")},
+                                 "vocab_size": vocab})
+        epochs = _float(p.get("epochs"), st.get("epochs") or d["epochs"], "epochs", 0)
+        if epochs > 100:
+            raise ValueError("'epochs'는 100 이하여야 합니다.")
+        given = p.get("checkpoint_minutes")
+        return {"arch": arch, "vocab_size": vocab, "epochs": epochs,
+                "batch_size": _int(p.get("batch_size"), st.get("batch_size") or d["batch_size"], "batch_size", 1, 1024),
+                "grad_accum": _int(p.get("grad_accum"), st.get("grad_accum") or d["grad_accum"], "grad_accum", 1, 256),
+                "lr": _float(p.get("lr"), st.get("lr") or d["lr"], "lr", 1e-7),
+                "eval_every": _int(p.get("eval_every"), st.get("eval_every", d["eval_every"]), "eval_every", 0),
+                "checkpoint_minutes": _nonneg(given if given not in (None, "") else
+                                              st.get("checkpoint_minutes", d["checkpoint_minutes"]), "checkpoint_minutes"),
+                "max_seconds": _nonneg(p.get("max_seconds") or 0, "max_seconds") or None,
+                "data_dir": str(p.get("data_dir") or "").strip() or None,
+                "estimate": slm.estimate(arch), "threads": self._threads(p), "device": self._train_device(p),
+                "resume": resume}
+
+    def _train_slm(self, ctx, p):
+        """정제·중복 제거 → 95/4/1 분할 → 자체 BPE → 토큰 수 측정 → SLM 학습 → 검증·테스트 평가."""
+        slm = _mod("slm")
+        plan = self.plan_slm(p)
+        job_id = getattr(ctx, "id", None)
+        ck = Path(plan["resume"]) if plan["resume"] else (
+            self.checkpoint_base() / f"slm-job-{int(job_id)}" if job_id is not None else None)
+        data = None
+        if plan["resume"]:
+            ctx.progress(0.0, "SLM 체크포인트에서 이어서 학습 준비 중")
+        elif plan["data_dir"]:
+            data = {"dir": plan["data_dir"], "reused": True}
+        else:
+            texts = (d["text"] for d in self.db.iter_documents())   # 문서 단위 (긴 문서는 slm.sections로 나눔)
+            data = slm.prepare(texts, self.cfg.datasets_dir, plan["vocab_size"],
+                               progress=_sub(ctx.progress, 0.0, 0.15), check_cancel=ctx.check_cancel)
+            self.db.notify("info", "SLM 데이터 준비 완료",
+                           f"토큰 {sum(data['tokens'].values()):,}개 (학습 {data['tokens']['train']:,}) · "
+                           f"글자/토큰 {data['chars_per_token']} · 중복 제거 {data['cleaning']['duplicates']:,}건",
+                           {"kind": "train_slm"})
+        name, out = self._new_model_dir("slm")
+        try:
+            info = slm.train(data["dir"] if data else None, out, plan["arch"], epochs=plan["epochs"],
+                             batch_size=plan["batch_size"], grad_accum=plan["grad_accum"], lr=plan["lr"],
+                             eval_every=plan["eval_every"], device=plan["device"], threads=plan["threads"],
+                             checkpoint_dir=ck, checkpoint_minutes=plan["checkpoint_minutes"],
+                             resume=bool(plan["resume"]), max_seconds=plan["max_seconds"],
+                             progress=_sub(ctx.progress, 0.15 if data and not data.get("reused") else 0.0, 1.0),
+                             check_cancel=ctx.check_cancel)
+        except Cancelled:
+            shutil.rmtree(out, ignore_errors=True)
+            if ck and not plan["resume"]:
+                shutil.rmtree(ck, ignore_errors=True)
+            raise
+        except BaseException:
+            shutil.rmtree(out, ignore_errors=True)
+            if ck and (ck / "checkpoint.pt").is_file():
+                _set_final(ctx, {"slm_checkpoint": str(ck), "resumable": True,
+                                 "hint": f"이어서 하려면 resume_checkpoint={ck} 로 다시 학습하세요."})
+            raise
+        info["name"], info["data"] = name, data
+        info["model_id"] = self.db.add_model("slm", name, str(out), info)
+        if info.get("stopped_early") and ck:
+            info["slm_checkpoint"] = str(ck)
+        self.db.notify("success", "자체 언어 모델 학습을 마쳤습니다",
+                       f"{name} · {info['params'] / 1e6:.1f}M 파라미터 · {info['steps']:,}단계 · 검증 loss "
+                       f"{_fmt(info.get('val_loss_before'))} → {_fmt(info.get('val_loss'))} · 테스트 loss "
+                       f"{_fmt(info.get('test_loss'))}", {"kind": "train_slm", "model_id": info["model_id"]})
+        return info
+
     def plan_lora(self, p: dict) -> dict:
         lt = self.cfg["lora_training"]
         resume = self._resume_model(p.get("resume_from_model_id"), LORA_KINDS, "LoRA 모델")
@@ -1013,7 +1093,7 @@ class App:
             m = None
         if not m or m["kind"] not in kinds:
             raise ValueError("모델을 찾을 수 없습니다." if not m else
-                             f"이 모델은 {'소형 AI' if label == 'tiny' else 'LoRA'} 모델이 아닙니다.")
+                             f"이 모델은 {({'tiny': '소형 AI', 'slm': '자체 언어'}).get(label, 'LoRA')} 모델이 아닙니다.")
         if not Path(m["path"]).is_dir():
             raise ValueError(f"모델 폴더가 없습니다: {m['name']}")
         return m
@@ -1048,7 +1128,7 @@ class App:
         if engine == "onboard":
             raise ValueError("온보드 모델은 이 기기의 브라우저에서 실행됩니다. 웹 화면에서 '온보드'를 고르세요.")
         if engine not in ENGINES:
-            raise ValueError(f"알 수 없는 답변 방식입니다: {engine} (search, tiny, lora, online 중 하나)")
+            raise ValueError(f"알 수 없는 답변 방식입니다: {engine} (search, tiny, slm, lora, online 중 하나)")
         search = _mod("search")
         src = sources or None
         out = {"engine": engine, "answer": None, "citations": [], "sources": [], "extract": [], "model": None,
@@ -1086,6 +1166,23 @@ class App:
             r = _mod("train_pc").answer(q, contexts, (m.get("info") or {}).get("base_model") or None, m["path"])
             out.update(answer=r["answer"], citations=r["citations"])
             out["note"] = "LoRA 모델이 검색된 자료를 근거로 만든 답변입니다. 사실 확인은 출처를 보세요."
+            return out
+
+        if engine == "slm":     # 자체 언어 모델: 가장 알맞은 문장에 이어 쓴다 (소형 AI와 같은 방식)
+            m = self._pick_model(model_id, SLM_KINDS, "slm")
+            out["model"] = m["name"]
+            best = out["extract"][0] if out["extract"] else None
+            prompt = best["sentence"] if best else q
+            text = _mod("slm").generate(m["path"], prompt, max_new=120)
+            if best:
+                ans, cites = self._extract_answer([best], out["sources"])
+                out["answer"] = f"{ans}\n{text}".strip() if ans else f"{prompt}{text}"
+                out["citations"] = cites
+                out["note"] = ("자체 언어 모델이 가장 알맞은 문장에 이어 쓴 글입니다. 첫 문장은 자료의 일부이고, 뒤는 모델이 "
+                               "지어낸 글이므로 사실 확인은 출처를 보세요.")
+            else:
+                out["answer"] = f"{prompt}{text}"
+                out["note"] = "관련 자료를 찾지 못해 질문에 이어 쓴 글입니다. 사실이 아닐 수 있습니다."
             return out
 
         # tiny: 글자 단위 소형 모델은 질문에 답하지 못하므로, 가장 알맞은 문장에 이어 쓴다 (온보드 모델과 같은 방식)

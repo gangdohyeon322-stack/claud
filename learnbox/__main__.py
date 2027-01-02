@@ -165,7 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("ask", help="학습한 자료를 근거로 질문하기")
     s.add_argument("question")
-    s.add_argument("--engine", choices=["search", "tiny", "lora", "online"], default="search",
+    s.add_argument("--engine", choices=["search", "tiny", "slm", "lora", "online"], default="search",
                    help="답변 방식: 검색만 | 소형 AI | LoRA | 온라인 모델")
     s.add_argument("--model-id", type=int, help="소형 AI/LoRA 모델 번호 (생략하면 가장 최근 모델)")
     s.add_argument("--sources", help="자료 종류 (쉼표로)")
@@ -185,6 +185,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--batch-size", type=int)
     s.add_argument("--lr", type=float)
     s.add_argument("--resume", type=int, metavar="MODEL_ID", help="이 소형 AI 모델에서 이어서 학습")
+    _add_checkpoint_flag(s)
+    _add_device_flag(s)
+
+    s = sub.add_parser("train-slm", help="자체 언어 모델 학습 (자체 BPE 8,192 + Decoder-only, 정제·중복 제거·95/4/1 분할)")
+    s.add_argument("--preset", choices=["slm-5m", "slm-10m", "slm-20m"], help="크기 (기본 slm-5m, 약 650만 파라미터)")
+    s.add_argument("--vocab-size", type=int, help="자체 BPE 어휘 크기 (기본 8192)")
+    s.add_argument("--seq-len", type=int, help="문맥 길이 (기본 512)")
+    s.add_argument("--epochs", type=float, help="학습 횟수 (기본 1, 1~3부터 검증 권장)")
+    s.add_argument("--batch-size", type=int)
+    s.add_argument("--grad-accum", type=int, help="기울기 누적 단계 (기본 4)")
+    s.add_argument("--lr", type=float, help="초기 학습률 (기본 0.0003)")
+    s.add_argument("--data-dir", help="이미 만든 데이터 폴더(datasets/slm-data-…)를 다시 쓰기 (토크나이저 재학습 생략)")
+    s.add_argument("--resume-checkpoint", metavar="DIR", help="중간 저장 폴더에서 이어서 학습")
+    s.add_argument("--max-seconds", type=float, help="이 시간(초)이 지나면 저장하고 멈추기")
     _add_checkpoint_flag(s)
     _add_device_flag(s)
 
@@ -455,14 +469,14 @@ def cmd_models(app, args) -> int:
         print("학습한 모델이 없습니다.")
     for m in rows:
         i = m["info"]
-        label = {"tiny": "소형 AI", "lora": "LoRA"}.get(m["kind"], m["kind"])
+        label = {"tiny": "소형 AI", "lora": "LoRA", "slm": "자체 언어"}.get(m["kind"], m["kind"])
         loss = f" · 평가 loss {i.get('eval_loss_before')} → {i.get('eval_loss_after')}" if i.get("eval_loss_after") is not None else ""
         print(f"#{m['id']} [{label}] {m['name']} · {i.get('total_steps') or i.get('steps') or '?'}단계{loss}")
     return 0
 
 
 KIND_LABELS = {"collect_links": "링크 수집", "collect_search": "검색 수집", "ingest_path": "파일 가져오기",
-               "index_embeddings": "의미 검색 색인", "build_qa": "Q&A 데이터 생성", "build_chat": "대화 데이터 생성", "train_tiny": "소형 AI 학습",
+               "index_embeddings": "의미 검색 색인", "build_qa": "Q&A 데이터 생성", "build_chat": "대화 데이터 생성", "train_tiny": "소형 AI 학습", "train_slm": "자체 언어 모델 학습",
                "train_lora": "LoRA 학습", "autolearn_train": "자율 학습(학습)", "finalize_learning": "학습 종료·결과 내보내기",
                "export": "외장 저장 내보내기", "train_mobile": "소형 AI 학습", "train_pc": "LoRA 학습"}
 STATUS_LABELS = {"queued": "대기", "running": "진행 중", "paused": "일시정지", "done": "완료", "failed": "실패",
@@ -767,6 +781,13 @@ def _dispatch(app, args) -> int:
                                     "lr": args.lr, "resume_from_model_id": args.resume, "device": args.device,
                                     **{k: getattr(args, k) for k, _ in ARCH_FLAGS}}.items() if v}
         return _train_cli(app, args, "train_tiny", params)
+    if cmd == "train-slm":
+        params = {k: v for k, v in {"preset": args.preset, "vocab_size": args.vocab_size, "seq_len": args.seq_len,
+                                    "epochs": args.epochs, "batch_size": args.batch_size, "grad_accum": args.grad_accum,
+                                    "lr": args.lr, "data_dir": args.data_dir, "resume_checkpoint": args.resume_checkpoint,
+                                    "max_seconds": args.max_seconds, "device": args.device}.items() if v}
+        app.plan_slm(params)
+        return _train_cli(app, args, "train_slm", params)
     if cmd in ("train-lora", "train-pc"):
         params = {k: v for k, v in {"base_model": args.base_model, "lora_r": args.lora_r, "max_steps": args.max_steps,
                                     "seq_len": args.seq_len, "batch_size": args.batch_size,

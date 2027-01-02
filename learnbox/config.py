@@ -36,6 +36,12 @@ DEFAULTS: dict = {
     "mobile_training": {"max_upload_mb": 64, "max_params": 2_000_000, "default_steps": 100, "default_batch": 8,
                         "default_seq_len": 64, "checkpoint_every": 20, "thermal_pause": True},
     # 소형 AI 모델(처음부터 학습하는 글자 단위 GPT). PC와 휴대폰(온보드) 공용. preset 또는 직접 지정한 크기.
+    # 자체 언어 모델(SLM): 자체 BPE(어휘 8,192) + Decoder-only(RoPE·RMSNorm·SwiGLU·GQA). docs 학습 계획 기준.
+    "slm_training": {
+        "preset": "slm-5m",   # slm-5m(약 650만) | slm-10m(약 960만) | slm-20m(약 2,100만)
+        "vocab_size": 8192, "epochs": 1.0, "batch_size": 16, "grad_accum": 4, "lr": 3e-4,
+        "eval_every": 500, "checkpoint_minutes": 10,
+    },
     "tiny_training": {
         "preset": "auto",  # auto | nano | mini | small | base | large | custom
         "d_model": 0, "n_layer": 0, "n_head": 0, "seq_len": 0, "vocab_size": 0,  # 0이면 preset 값 사용

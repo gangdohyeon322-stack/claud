@@ -21,6 +21,7 @@ LANES = {
     "build_chat": "light",
     "train_tiny": "heavy",
     "train_lora": "heavy",
+    "train_slm": "heavy",
     "autolearn_train": "heavy",
     "finalize_learning": "heavy",
     "export": "heavy",

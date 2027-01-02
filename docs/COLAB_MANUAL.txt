@@ -515,6 +515,16 @@ c.update({'lora_training': {'qlora': False}})
 
 결과에는 질문·근거·참고 답변과 기반 모델(`before`), LoRA 적용 모델(`after`)의 답변이 기록됩니다. 자동 채점은 하지 않으므로 사실 정확성, 근거 활용과 모르는 질문에 대한 답변을 사람이 비교하세요. `/content`의 결과는 세션 종료 시 사라지므로 필요한 경우 드라이브에 복사하세요.
 
+### 7-3-3. 자체 언어 모델(SLM) 학습
+
+외부 AI 모델·API 없이 내 자료만으로 토크나이저(자체 BPE, 어휘 8,192)와 모델을 처음부터 학습합니다. 정제·중복 제거 → 95/4/1 분할 → 토크나이저 → 토큰 수 측정 → 학습 → 검증·테스트 평가까지 한 번에 합니다.
+
+- 크기: `slm-5m`(약 650만, 기본) → `slm-10m`(약 960만) → 필요하면 `slm-20m`(약 2,100만).
+- 정밀도는 자동: T4 = FP16, TPU = BF16, CPU = FP32.
+- 웹 화면: [학습] 탭 → **자체 언어 모델 학습 (SLM)** → 크기·Epoch 입력 → 시작.
+- 판단: 모델 카드의 **검증 손실(전 → 후)**과 **테스트 손실**, 예시 생성을 비교합니다. slm-10m의 검증 손실이 slm-5m보다 낮을 때만 키웁니다.
+- 7,800만 자(토큰 약 2,000만~5,000만)는 T4에서 slm-5m 1 Epoch가 수십 분 안팎입니다. 시간은 [작업] 탭의 남은 시간을 보세요.
+
 ### 7-4. 학습 결과 보관
 
 완료된 모델은 `/content/data/models`에 저장됩니다. [10. 백업](#10-백업)으로 드라이브에 옮기세요.
@@ -1366,6 +1376,28 @@ print(c['ingest'])
 소형 AI (베이스):
 ```
 !cd /content/claud && setsid nohup python -m learnbox --data /content/data train-tiny --preset base --steps 1000 --batch-size 16 --lr 0.0005 --checkpoint-minutes 5 > /content/train.log 2>&1 < /dev/null &
+```
+
+자체 언어 모델 (시험 학습, slm-5m · 1 Epoch):
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-slm --preset slm-5m --epochs 1 --checkpoint-minutes 5 > /content/slm.log 2>&1 < /dev/null &
+```
+
+자체 언어 모델 (slm-10m · 2 Epoch, 앞에서 만든 데이터 다시 쓰기):
+```
+!ls -d /content/data/datasets/slm-data-* | tail -1
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-slm --preset slm-10m --epochs 2 --data-dir "$(ls -d /content/data/datasets/slm-data-* | tail -1)" --checkpoint-minutes 5 > /content/slm.log 2>&1 < /dev/null &
+```
+
+자체 언어 모델 끊긴 학습 이어서:
+```
+!ls -d /content/drive/MyDrive/LearnBox/ckpt/slm-job-*
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-slm --resume-checkpoint "$(ls -d /content/drive/MyDrive/LearnBox/ckpt/slm-job-* | tail -1)" > /content/slm.log 2>&1 < /dev/null &
+```
+
+자체 언어 모델 진행 확인:
+```
+!tail -n 5 /content/slm.log
 ```
 
 LoRA, TPU (v5e-1, 1.5B 권장. 메모리 부족이면 웹 화면에서 배치 1·문맥 384로):

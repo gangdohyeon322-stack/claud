@@ -1,6 +1,8 @@
 """HTTP 서버: JSON API + 공유 웹 UI. PC 브라우저와 휴대폰이 같은 화면/기능/데이터를 쓴다."""
 from __future__ import annotations
 
+import importlib
+
 import copy
 import json
 import mimetypes
@@ -219,8 +221,8 @@ def make_handler(app: App, sessions: Sessions):
             mdl = None
         if not mdl:
             raise HttpError(404, "모델을 찾을 수 없습니다.")
-        if mdl["kind"] not in ("tiny", "mobile"):
-            raise HttpError(400, "소형 AI 모델만 글을 이어 쓸 수 있습니다. LoRA 모델은 [검색] 탭에서 질문하세요.")
+        if mdl["kind"] not in ("tiny", "mobile", "slm"):
+            raise HttpError(400, "소형 AI·자체 언어 모델만 글을 이어 쓸 수 있습니다. LoRA 모델은 [검색] 탭에서 질문하세요.")
         if not Path(mdl["path"]).is_dir():
             raise HttpError(404, "모델 폴더가 없습니다.")
         try:
@@ -229,8 +231,9 @@ def make_handler(app: App, sessions: Sessions):
             top_k = max(0, int(body.get("top_k", 20)))
         except (TypeError, ValueError):
             raise HttpError(400, "max_new, temperature, top_k는 숫자여야 합니다.")
-        return {"text": tinylm.generate(mdl["path"], prompt[:2000], max_new=max_new, temperature=temperature,
-                                        top_k=top_k), "model": mdl["name"]}
+        gen = importlib.import_module("learnbox.slm").generate if mdl["kind"] == "slm" else tinylm.generate
+        return {"text": gen(mdl["path"], prompt[:2000], max_new=max_new, temperature=temperature,
+                            top_k=top_k), "model": mdl["name"]}
 
     @route("GET", "/api/documents")
     def documents(h, m, body, role):
@@ -444,6 +447,20 @@ def make_handler(app: App, sessions: Sessions):
         app.plan_tiny(p)            # 잘못된 값은 작업을 만들기 전에 바로 알려 준다
         store_normalized(p, ("device",))
         return {"job_id": app.jobs.submit("train_tiny", p, role)}
+
+    @route("POST", "/api/train/slm", "admin")
+    def train_slm(h, m, body, role):
+        need_pkgs("torch")
+        p = train_params(body)
+        resume = str(body.get("resume_checkpoint") or "").strip()
+        if resume:      # SLM 중간 저장에서 이어서: 체크포인트 폴더 안의 경로만 받는다
+            base, got = app.checkpoint_base().resolve(), Path(resume).expanduser().resolve()
+            if base not in got.parents:
+                raise HttpError(400, f"체크포인트 폴더({base}) 안의 경로만 이어서 할 수 있습니다.")
+            p["resume_checkpoint"] = str(got)
+        app.plan_slm(p)             # 잘못된 값은 작업을 만들기 전에 바로 알려 준다
+        store_normalized(p, ("device",))
+        return {"job_id": app.jobs.submit("train_slm", p, role)}
 
     @route("POST", "/api/train/pc", "admin")       # 이전 이름
     @route("POST", "/api/train/lora", "admin")

@@ -14,7 +14,7 @@ const ENGINE_LABEL = { search: "검색만", tiny: "소형 AI", lora: "LoRA", onb
 const MODE_LABEL = { hybrid: "통합", keyword: "키워드", semantic: "의미" };
 const KIND = {
   collect_links: "링크 수집", collect_search: "검색 수집", ingest_path: "파일 가져오기",
-  index_embeddings: "의미 검색 색인", build_qa: "Q&A 데이터 생성", build_chat: "대화 데이터 생성", train_tiny: "소형 AI 학습", train_lora: "LoRA 학습",
+  index_embeddings: "의미 검색 색인", build_qa: "Q&A 데이터 생성", build_chat: "대화 데이터 생성", train_tiny: "소형 AI 학습", train_slm: "자체 언어 모델 학습", train_lora: "LoRA 학습",
   autolearn_train: "자율 학습(학습)", finalize_learning: "학습 종료·결과 내보내기", export: "외장 저장 내보내기",
   train_mobile: "소형 AI 학습", train_pc: "LoRA 학습",
 };
@@ -397,7 +397,7 @@ async function loadModelsList() {
   try { const r = await api("/api/models"); S.models = r.models || []; } catch (e) { /* 이전 목록 유지 */ }
   return S.models;
 }
-function modelKind(m) { return m.kind === "lora" || m.kind === "pc" ? "lora" : "tiny"; }
+function modelKind(m) { return m.kind === "lora" || m.kind === "pc" ? "lora" : m.kind === "slm" ? "slm" : "tiny"; }
 
 // ---------------- 알림 ----------------
 function setBadge(n) {
@@ -541,7 +541,7 @@ function loadSearchTab() {
 function applyEngineUI() {
   const e = SS.engine;
   $$('#engine input[name="engine"]').forEach((i) => (i.checked = i.value === e));
-  const ask = e === "tiny" || e === "lora";
+  const ask = e === "tiny" || e === "slm" || e === "lora";
   $("#ask-model-wrap").hidden = !ask || S.offline;
   $("#mode-wrap").hidden = e === "onboard" || S.offline;
   $("#search-btn").textContent = e === "search" ? "검색" : "질문";
@@ -552,6 +552,8 @@ function applyEngineUI() {
     search: "모은 자료 안에서 찾습니다. 답변 엔진을 고르면 찾은 자료를 근거로 답합니다.",
     tiny: "소형 AI 모델이 모은 자료를 흉내 내어 이어 씁니다. 사실 확인은 출처를 보세요."
       + (S.models.length && !hasKind("tiny") ? " 아직 학습한 소형 AI 모델이 없습니다." : ""),
+    slm: "자체 언어 모델(자체 BPE + Transformer)이 가장 알맞은 문장에 이어 씁니다. 사실 확인은 출처를 보세요."
+      + (S.models.length && !hasKind("slm") ? " 아직 학습한 자체 언어 모델이 없습니다." : ""),
     lora: "LoRA 모델이 검색한 자료를 근거로 답합니다 (PC에서 실행, CPU만 있으면 느립니다)."
       + (S.models.length && !hasKind("lora") ? " 아직 학습한 LoRA 모델이 없습니다." : ""),
     onboard: "이 기기 안에서 인터넷 없이 찾고, 받은 소형 AI 모델로 이어 씁니다."
@@ -562,7 +564,7 @@ function applyEngineUI() {
   let note = notes[e] || "";
   if (S.offline && e !== "onboard") note = "PC에 연결되어 있지 않아 이 기기에 저장된 사본에서 찾습니다 (온보드).";
   $("#engine-note").textContent = note;
-  const na = { online: online && !online.available, onboard: !S.snapInfo, tiny: S.offline, lora: S.offline };
+  const na = { online: online && !online.available, onboard: !S.snapInfo, tiny: S.offline, slm: S.offline, lora: S.offline };
   $$("#engine label").forEach((l) => {
     const v = l.querySelector("input").value;
     l.querySelector("span").classList.toggle("na", !!na[v]);
@@ -571,7 +573,7 @@ function applyEngineUI() {
 }
 function fillAskModels() {
   const sel = $("#ask-model");
-  const want = SS.engine === "lora" ? "lora" : "tiny";
+  const want = SS.engine === "lora" ? "lora" : SS.engine === "slm" ? "slm" : "tiny";
   const cur = sel.value;
   const list = S.models.filter((m) => modelKind(m) === want);
   sel.innerHTML = '<option value="">가장 최근 모델</option>' + list.map((m) =>
@@ -735,11 +737,11 @@ async function askServer(q, engine) {
   const seq = ++SS.askSeq;
   const box = $("#answer");
   box.hidden = false;
-  const wait = { online: "온라인 모델에 묻는 중…", lora: "LoRA 모델이 답변을 만드는 중… (CPU에서는 몇 분 걸릴 수 있습니다)", tiny: "소형 AI 모델이 글을 만드는 중…" };
+  const wait = { online: "온라인 모델에 묻는 중…", lora: "LoRA 모델이 답변을 만드는 중… (CPU에서는 몇 분 걸릴 수 있습니다)", tiny: "소형 AI 모델이 글을 만드는 중…", slm: "자체 언어 모델이 글을 만드는 중…" };
   box.innerHTML = answerHead(engine) + `<p class="muted"><span class="spinner" aria-hidden="true"></span>${esc(wait[engine] || "답변을 만드는 중…")}</p>`;
   const body = { q, engine };
   const mid = $("#ask-model").value;
-  if ((engine === "tiny" || engine === "lora") && mid) body.model_id = Number(mid);
+  if ((engine === "tiny" || engine === "slm" || engine === "lora") && mid) body.model_id = Number(mid);
   if (SS.sources.length) body.sources = SS.sources.slice();
   try {
     const r = await post("/api/ask", body);
@@ -1718,6 +1720,21 @@ $("#tiny-form").addEventListener("submit", async (e) => {
   if (dev) body.device = dev; // "자동"이면 넣지 않는다 (예전 요청 그대로)
   try { const r = await post("/api/train/tiny", body); jobToast(`소형 AI 모델 학습 작업 #${r.job_id} 시작.`); } catch (err) { toast(err.message, 7000); }
 });
+$("#slm-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = { preset: $("#slm-preset").value };
+  const ep = Number($("#slm-epochs").value), batch = intVal("#slm-batch"), acc = intVal("#slm-accum");
+  const lr = Number($("#slm-lr").value), seq = intVal("#slm-seq"), vocab = intVal("#slm-vocab");
+  if (ep > 0) body.epochs = ep;
+  if (batch) body.batch_size = batch;
+  if (acc) body.grad_accum = acc;
+  if (lr > 0) body.lr = lr;
+  if (seq) body.seq_len = seq;
+  if (vocab) body.vocab_size = vocab;
+  const dev = selDevice("#slm-device");
+  if (dev) body.device = dev;
+  try { const r = await post("/api/train/slm", body); jobToast(`자체 언어 모델 학습 작업 #${r.job_id} 시작.`); } catch (err) { toast(err.message, 7000); }
+});
 $("#lora-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const base = loraBase();
@@ -2459,7 +2476,16 @@ function infoList(m) {
   const i = m.info || {}, kind = modelKind(m);
   const a = archOf(m);
   const parent = i.parent ? String(i.parent).split(/[\\/]/).filter(Boolean).pop() : null;
-  const rows = kind === "tiny" ? [
+  const rows = kind === "slm" ? [
+    ["크기", i.preset || null],
+    ["구조", i.arch ? `은닉 ${num(i.arch.d_model)} · 층 ${num(i.arch.n_layer)} · 헤드 ${num(i.arch.n_head)} (KV ${num(i.arch.n_kv_head)}) · 문맥 ${num(i.arch.seq_len)} · 어휘 ${num(i.arch.vocab_size)}` : null],
+    ["파라미터", i.params ? `${fmtCount(i.params)} (${fmtNum(i.params)})` : null],
+    ["토큰 (학습/검증/테스트)", i.tokens ? `${fmtNum(i.tokens.train)} / ${fmtNum(i.tokens.val)} / ${fmtNum(i.tokens.test)}` : null],
+    ["Epoch", i.epochs_done != null ? `${i.epochs_done} / ${i.epochs}` : null],
+    ["검증 손실 (전 → 후)", i.val_loss != null ? `${fmtLoss(i.val_loss_before)} → ${fmtLoss(i.val_loss)}${i.val_ppl ? ` · PPL ${i.val_ppl}` : ""}` : null],
+    ["테스트 손실", i.test_loss != null ? `${fmtLoss(i.test_loss)}${i.test_ppl ? ` · PPL ${i.test_ppl}` : ""}` : null],
+    ["정밀도", i.precision || null],
+  ] : kind === "tiny" ? [
     ["크기", i.preset ? presetLabel(i.preset) : null],
     ["구조", a ? `차원 ${a.d_model} · 층 ${a.n_layer} · 헤드 ${a.n_head} · 문맥 ${a.seq_len} · 글자 ${a.vocab_size}` : null],
     ["파라미터", i.params ? `${fmtCount(i.params)} (${fmtNum(i.params)})` : null],
@@ -2492,13 +2518,21 @@ function modelCardHtml(m) {
   const files = modelFiles(m);
   const fl = Object.keys(files);
   let h = `<div class="card model">
-    <div class="row wrap gap"><h3 class="grow">${esc(m.name)}</h3><span class="badge kind-${kind}">${kind === "tiny" ? "소형 AI" : "LoRA"}</span>${i.trained_on === "device" ? '<span class="badge origin-auto">📱 기기에서 학습</span>' : ""}</div>
+    <div class="row wrap gap"><h3 class="grow">${esc(m.name)}</h3><span class="badge kind-${kind}">${kind === "tiny" ? "소형 AI" : kind === "slm" ? "자체 언어" : "LoRA"}</span>${i.trained_on === "device" ? '<span class="badge origin-auto">📱 기기에서 학습</span>' : ""}</div>
     <p class="muted small">#${id} · ${esc(fmtTime(m.created_at))}</p>
     ${infoList(m)}
     ${modelNotesHtml(i)}
     ${i.onnx_error ? `<p class="error small">ONNX 변환 오류: ${esc(i.onnx_error)}</p>` : ""}
     ${fl.length ? `<details><summary>파일 ${fl.length}개</summary><ul class="files">${fl.map((n) => `<li><span class="grow">${esc(n)}</span><span class="size">${fmtBytes(files[n])}</span></li>`).join("")}</ul></details>` : ""}`;
-  if (kind === "tiny") {
+  if (kind === "slm") {
+    h += `<form class="pc-gen" data-id="${id}">
+        <div class="row"><label class="sr-only" for="pcgen-${id}">PC에서 생성할 시작 문장</label>
+          <input id="pcgen-${id}" name="prompt" placeholder="시작 문장" required>
+          <button type="submit" class="secondary small">PC에서 생성</button></div>
+        <pre class="out" hidden aria-live="polite"></pre>
+      </form>`;
+    if (Array.isArray(i.samples) && i.samples.length) h += `<details><summary>예시 생성 ${i.samples.length}개</summary><ul class="small">${i.samples.map((x) => `<li><b>${esc(x.prompt)}</b>${esc(x.text || "")}</li>`).join("")}</ul></details>`;
+  } else if (kind === "tiny") {
     if (hasOnnx(m)) {
       const av = autoVariant(m);
       h += `<div class="model-actions"><div class="row wrap gap">
