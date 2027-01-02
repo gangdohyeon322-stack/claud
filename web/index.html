@@ -157,6 +157,19 @@
         <button type="button" id="chat-new" class="secondary">새 대화</button>
       </div>
       <p id="chat-note" class="muted small"></p>
+      <div id="chat-reason-row" class="row wrap gap small" hidden>
+        <label class="inline">추론 강도
+          <select id="chat-reasoning">
+            <option value="instant">Instant (바로 답)</option>
+            <option value="auto">Auto (난이도 자동)</option>
+            <option value="low">Thinking Low (후보 2)</option>
+            <option value="medium">Thinking Medium (후보 4)</option>
+            <option value="high">Thinking High (후보 8)</option>
+            <option value="xhigh">Thinking Extra High (후보 12)</option>
+          </select></label>
+        <label class="inline"><input type="checkbox" id="chat-show-reasoning"> 추론 과정 표시</label>
+        <label class="inline"><input type="checkbox" id="chat-abstain"> 모르면 답변 보류</label>
+      </div>
       <details id="chat-gen" class="small" hidden>
         <summary>생성 설정 (자체 언어 모델)</summary>
         <div class="grid2">
@@ -536,6 +549,23 @@
           <select id="sft-device"><option value="auto">자동</option><option value="cuda">GPU</option><option value="tpu">TPU</option><option value="xpu">Intel Arc</option><option value="mps">Mac</option><option value="cpu">CPU</option></select>
         </label>
         <button type="submit">대화 학습 시작</button>
+      </form>
+    </div>
+
+    <div class="card admin-only" id="slm-adv-card">
+      <h3>자체 언어 모델 고급 학습 (실험)</h3>
+      <p class="muted small"><b>DPO</b>: 좋은 답(풀이+정답)과 나쁜 답(오답) 쌍으로 선호를 가르칩니다. 직접 쓴 쌍은 datasets/preference.jsonl({"prompt","chosen","rejected"})에 넣으세요. <b>RLVR</b>: 수학·논리 문제에 답을 여러 개 뽑아 자동 채점하고 맞힌 답을 강화합니다. 둘 다 실험 기능이라 학습 뒤 모델 카드의 <b>평가하기</b>로 효과를 확인하세요. 대화 학습(SFT)을 먼저 하는 것이 좋습니다.</p>
+      <form id="slm-adv-form">
+        <div class="grid2">
+          <label>방식 <select id="adv-kind"><option value="dpo">DPO (선호도 학습)</option><option value="rlvr">RLVR (검증 보상 강화학습)</option></select></label>
+          <label>바탕 모델 <select id="adv-base"><option value="">가장 최근 자체 언어 모델</option></select></label>
+          <label>쌍 수(DPO) / 단계 수(RLVR) <input id="adv-n" type="number" min="1" step="1" placeholder="DPO 2000 · RLVR 200"></label>
+          <label>학습률 <input id="adv-lr" type="number" min="0.0000001" step="0.000001" value="0.000005"></label>
+        </div>
+        <label>장치
+          <select id="adv-device"><option value="auto">자동</option><option value="cuda">GPU</option><option value="tpu">TPU</option><option value="cpu">CPU</option></select>
+        </label>
+        <button type="submit">고급 학습 시작</button>
       </form>
     </div>
 

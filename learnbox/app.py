@@ -146,6 +146,10 @@ class App:
             "train_lora": self._train_lora,
             "train_slm": self._train_slm,
             "train_slm_sft": self._train_slm_sft,
+            "train_slm_dpo": self._train_slm_dpo,
+            "train_slm_rlvr": self._train_slm_rlvr,
+            "slm_eval": self._slm_eval,
+            "slm_export": self._slm_export,
             "autolearn_train": self._autolearn_train,
             "finalize_learning": self._finalize_learning,
             "export": self._export,
@@ -401,7 +405,19 @@ class App:
         msgs = chat.clean_messages(messages, int(c.get("max_history") or chat.MAX_HISTORY))
         engine = str(engine or "lora").strip().lower()
         if engine == "slm":                 # 자체 언어 모델: 외부 AI·검색·RAG 없이 모델만으로 답한다
-            m, model, tok, msgs, system, cfg = self.slm_chat_prepare(msgs, model_id, gen or {})
+            g = gen or {}
+            m, model, tok, msgs, system, cfg = self.slm_chat_prepare(msgs, model_id, g)
+            mode = str(g.get("reasoning") or "instant").strip().lower()
+            if mode != "instant":               # 추론 모드 (후보 비교 · 자체 검토)
+                r = _mod("slm_reason").reason(
+                    model, tok, msgs, system, cfg, mode,
+                    max_seconds=_float(g.get("max_reasoning_seconds"), 60, "max_reasoning_seconds", 0),
+                    token_budget=_int(g.get("reasoning_budget"), 0, "reasoning_budget", 0, 100000) or None,
+                    show_process=_bool(g.get("show_reasoning", False)), abstain=_bool(g.get("abstain", False)))
+                return {"engine": "slm", "answer": r["answer"], "citations": [], "sources": [], "model": m["name"],
+                        "persona": chat.persona(c)["name"], "stats": r["stats"], "reasoning": {
+                            "mode": r["mode"], "uncertain": r["uncertain"], "abstained": r["abstained"],
+                            "candidates": r["candidates"]}, "note": None}
             r = _mod("slm_chat").chat_reply(model, tok, msgs, system, cfg)
             return {"engine": "slm", "answer": r["answer"], "citations": [], "sources": [], "model": m["name"],
                     "persona": chat.persona(c)["name"], "stats": r["stats"],
@@ -838,6 +854,10 @@ class App:
                 "early_stop_patience": _int(g("early_stop_patience"), 3, "early_stop_patience", 0, 1000),
                 "use_chat": _bool(g("use_chat")), "use_sft": _bool(g("use_sft")), "use_docs": _bool(g("use_docs")),
                 "docs_limit": _int(g("docs_limit"), 3000, "docs_limit", 0, 1_000_000),
+                "use_synth": _bool(p.get("use_synth", sc.get("use_synth", True))),
+                "synth_count": _int(p.get("synth_count"), sc.get("synth_count", 2000), "synth_count", 0, 1_000_000),
+                "synth_max_ratio": _float(p.get("synth_max_ratio"), sc.get("synth_max_ratio", 0.5), "synth_max_ratio",
+                                          -1e-9),
                 "max_seconds": _nonneg(p.get("max_seconds") or 0, "max_seconds") or None,
                 "threads": self._threads(p), "device": self._train_device(p)}
 
@@ -859,6 +879,16 @@ class App:
             got = sft.doc_dialogs(self.db.iter_documents(), plan["docs_limit"])
             rows += got
             src["docs"] = len(got)
+        if plan.get("use_synth") and plan.get("synth_count"):       # 수학·논리 합성 (정답 자동 검증됨)
+            tasks_mod = _mod("slm_tasks")
+            n = plan["synth_count"]
+            ratio = min(1.0, max(0.0, plan.get("synth_max_ratio", 0.5)))
+            if rows and ratio < 1.0:                                 # 합성 데이터 비율 제한
+                n = min(n, max(50, int(len(rows) * ratio / max(1e-6, 1 - ratio))))
+            got = [tasks_mod.to_dialog(t) for t in tasks_mod.make_tasks(n, seed=len(rows))
+                   if tasks_mod.check(t, tasks_mod.format_answer(t))]
+            rows += got
+            src["synthetic"] = len(got)
         rows, q = sft.quality_filter(rows)
         return rows, {"sources": src, "quality": q}
 
@@ -885,6 +915,77 @@ class App:
                        f"{name} · 대화 {info['dialogs']['train']:,}개 · 검증 loss {_fmt(info.get('val_loss_before'))}"
                        f" → {_fmt(info.get('val_loss'))}", {"kind": "train_slm_sft", "model_id": info["model_id"]})
         return info
+
+    def _slm_plain_job(self, ctx, p, stage: str, fn):
+        """DPO·RLVR 공통: 바탕 모델 고르기 → 새 모델 폴더에 학습 → 등록 → 알림."""
+        chat = _mod("chat")
+        base = self._pick_model(p.get("base_model_id"), SLM_KINDS, "slm")
+        system = chat.system_prompt(chat.persona(self.cfg["chatbot"]))
+        name, out = self._new_model_dir("slm")
+        try:
+            info = fn(base["path"], out, system, _sub(ctx.progress, 0.0, 1.0), ctx.check_cancel)
+        except BaseException:
+            shutil.rmtree(out, ignore_errors=True)
+            raise
+        info["name"], info["parent_model_id"] = name, base["id"]
+        info["model_id"] = self.db.add_model("slm", name, str(out), info)
+        self.db.notify("success", f"자체 언어 모델 {stage.upper()} 학습을 마쳤습니다", name,
+                       {"kind": f"train_slm_{stage}", "model_id": info["model_id"]})
+        return info
+
+    def _train_slm_dpo(self, ctx, p):
+        rl, d = _mod("slm_rl"), _mod("slm_rl").DPO_DEFAULTS
+        pairs = rl.load_pairs_file(self.cfg.datasets_dir / "preference.jsonl")
+        kw = dict(n_pairs=_int(p.get("pairs"), d["pairs"], "pairs", 0, 200000),
+                  epochs=_float(p.get("epochs"), d["epochs"], "epochs", 0), lr=_float(p.get("lr"), d["lr"], "lr", 1e-10),
+                  beta=_float(p.get("beta"), d["beta"], "beta", 0), batch_size=_int(p.get("batch_size"), d["batch_size"],
+                                                                                    "batch_size", 1, 1024),
+                  device=self._train_device(p))
+        return self._slm_plain_job(ctx, p, "dpo", lambda base, out, system, prog, cc: rl.train_dpo(
+            base, out, pairs, system=system, progress=prog, check_cancel=cc, **kw))
+
+    def _train_slm_rlvr(self, ctx, p):
+        rl, d = _mod("slm_rl"), _mod("slm_rl").RLVR_DEFAULTS
+        kw = dict(steps=_int(p.get("steps"), d["steps"], "steps", 1, 100000),
+                  tasks_per_step=_int(p.get("tasks_per_step"), d["tasks_per_step"], "tasks_per_step", 1, 64),
+                  samples=_int(p.get("samples"), d["samples"], "samples", 2, 32),
+                  lr=_float(p.get("lr"), d["lr"], "lr", 1e-10), kl=_float(p.get("kl"), d["kl"], "kl", -1e-9),
+                  max_new=_int(p.get("max_new"), d["max_new"], "max_new", 4, 512), device=self._train_device(p),
+                  max_seconds=_nonneg(p.get("max_seconds") or 0, "max_seconds") or None)
+        return self._slm_plain_job(ctx, p, "rlvr", lambda base, out, system, prog, cc: rl.train_rlvr(
+            base, out, system=system, progress=prog, check_cancel=cc, **kw))
+
+    def _slm_eval(self, ctx, p):
+        chat = _mod("chat")
+        m = self._pick_model(p.get("model_id"), SLM_KINDS, "slm")
+        persona = chat.persona(self.cfg["chatbot"])
+        res = _mod("slm_eval").evaluate(m["path"], persona_name=persona["name"], system=chat.system_prompt(persona),
+                                        n_tasks=_int(p.get("n_tasks"), 40, "n_tasks", 1, 2000),
+                                        progress=ctx.progress, check_cancel=ctx.check_cancel)
+        res["model_id"] = m["id"]
+        self.db.update_model_info(m["id"], {"eval": {k: v for k, v in res.items() if k != "samples"}})
+        return res
+
+    def slm_evals(self) -> list[dict]:
+        """자체 언어 모델별 평가 결과 (버전 비교)."""
+        rows = []
+        for m in self.db.list_models():
+            if m["kind"] in SLM_KINDS and Path(m["path"]).is_dir():
+                got = _mod("slm_eval").compare([m["path"]])
+                if got:
+                    rows.append({"model_id": m["id"], **got[0]})
+        return rows
+
+    def _slm_export(self, ctx, p):
+        m = self._pick_model(p.get("model_id"), SLM_KINDS, "slm")
+        fm = p.get("formats") or list(_mod("slm_export").FORMATS)
+        if not isinstance(fm, list):
+            raise ValueError("formats는 목록이어야 합니다.")
+        res = _mod("slm_export").export(m["path"], fm, progress=ctx.progress, check_cancel=ctx.check_cancel)
+        res["model_id"] = m["id"]
+        self.db.update_model_info(m["id"], {"exported": {"zip_size": res["zip_size"], "formats": fm,
+                                                          "onnx_verified": (res.get("onnx") or {}).get("verified")}})
+        return res
 
     def slm_gen_config(self, body: dict | None = None):
         """생성 설정: 설정 chatbot.generation → 요청 값 (범위 밖은 잘라냄)."""

@@ -417,6 +417,16 @@ class DB:
             )
             return cur.lastrowid
 
+    def update_model_info(self, model_id: int, extra: dict) -> None:
+        """모델 info에 키를 더하거나 바꾼다 (평가 결과·내보내기 표시 등)."""
+        with self.conn() as c:
+            row = c.execute("SELECT info FROM models WHERE id=?", (int(model_id),)).fetchone()
+            if not row:
+                return
+            info = json.loads(row["info"] or "{}")
+            info.update(extra)
+            c.execute("UPDATE models SET info=? WHERE id=?", (json.dumps(info, ensure_ascii=False), int(model_id)))
+
     def list_models(self) -> list[dict]:
         with self.conn() as c:
             out = []

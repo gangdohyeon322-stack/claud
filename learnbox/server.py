@@ -224,9 +224,23 @@ def make_handler(app: App, sessions: Sessions):
         h.send_header("Connection", "close")
         h.end_headers()
         h.close_connection = True
-        try:
-            h.wfile.write((json.dumps({"model": mdl["name"]}, ensure_ascii=False) + "\n").encode())
+        def send(obj):
+            h.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode())
             h.wfile.flush()
+
+        try:
+            send({"model": mdl["name"]})
+            mode = str(body.get("reasoning") or "instant").strip().lower()
+            if mode != "instant":       # 추론 모드: 생각하는 동안 진행 줄, 끝나면 답 한 번에
+                r = importlib.import_module("learnbox.slm_reason").reason(
+                    model, tok, msgs, system, cfg, mode, max_seconds=float(body.get("max_reasoning_seconds") or 60),
+                    token_budget=int(body.get("reasoning_budget") or 0) or None,
+                    show_process=bool(body.get("show_reasoning")), abstain=bool(body.get("abstain")), on_event=send)
+                send({"delta": r["answer"]})
+                send({"done": True, "text": r["answer"], **r["stats"], "reasoning": {
+                    "mode": r["mode"], "uncertain": r["uncertain"], "abstained": r["abstained"],
+                    "candidates": r["candidates"]}})
+                return None
             for piece, st in importlib.import_module("learnbox.slm_chat").chat_stream(model, tok, msgs, system, cfg):
                 line = {"delta": piece} if not st.get("done") else {"done": True, **st}
                 h.wfile.write((json.dumps(line, ensure_ascii=False) + "\n").encode())
@@ -283,6 +297,49 @@ def make_handler(app: App, sessions: Sessions):
         os.replace(tmp, path)
         app.db.audit(actor(h, role), "sft_data", {"dialogs": len(clean), "previous_version": version})
         return {"saved": len(clean), "previous_version": version}
+
+    @route("POST", "/api/train/slm-dpo", "admin")
+    def train_slm_dpo(h, m, body, role):
+        need_pkgs("torch")
+        p = train_params(body)
+        app._pick_model(p.get("base_model_id"), ("slm",), "slm")
+        store_normalized(p, ("device",))
+        return {"job_id": app.jobs.submit("train_slm_dpo", p, role)}
+
+    @route("POST", "/api/train/slm-rlvr", "admin")
+    def train_slm_rlvr(h, m, body, role):
+        need_pkgs("torch")
+        p = train_params(body)
+        app._pick_model(p.get("base_model_id"), ("slm",), "slm")
+        store_normalized(p, ("device",))
+        return {"job_id": app.jobs.submit("train_slm_rlvr", p, role)}
+
+    @route("POST", "/api/slm/eval", "admin")
+    def slm_eval(h, m, body, role):
+        need_pkgs("torch")
+        app._pick_model(body.get("model_id"), ("slm",), "slm")
+        return {"job_id": app.jobs.submit("slm_eval", {k: body[k] for k in ("model_id", "n_tasks") if k in body}, role)}
+
+    @route("GET", "/api/slm/evals")
+    def slm_evals(h, m, body, role):
+        return {"evals": app.slm_evals()}
+
+    @route("POST", "/api/slm/export", "admin")
+    def slm_export(h, m, body, role):
+        need_pkgs("torch")
+        app._pick_model(body.get("model_id"), ("slm",), "slm")
+        return {"job_id": app.jobs.submit("slm_export", {k: body[k] for k in ("model_id", "formats") if k in body}, role)}
+
+    @route("GET", r"/api/slm/export/(\d+)/download", "admin")
+    def slm_export_download(h, m, body, role):
+        mdl = app.db.get_model(int(m.group(1)))
+        if not mdl or mdl["kind"] != "slm":
+            raise HttpError(404, "자체 언어 모델을 찾을 수 없습니다.")
+        z = Path(mdl["path"]) / "export.zip"
+        if not z.is_file():
+            raise HttpError(404, "내보낸 파일이 없습니다. 먼저 내보내기를 하세요.")
+        h.send_file(z, f"{mdl['name']}-export.zip")
+        return None
 
     @route("POST", "/api/train/slm-sft", "admin")
     def train_slm_sft(h, m, body, role):

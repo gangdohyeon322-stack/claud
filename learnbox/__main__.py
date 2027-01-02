@@ -176,6 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--temperature", type=float)
     s.add_argument("--top-p", type=float)
     s.add_argument("--max-new", type=int)
+    s.add_argument("--reasoning", choices=["instant", "low", "medium", "high", "xhigh", "auto"],
+                   help="자체 언어 모델 추론 모드 (후보 여러 개를 비교)")
     s.add_argument("--no-context", action="store_true", help="학습한 자료를 참고하지 않기")
     s.add_argument("--message", "-m", action="append",
                    help="이 메시지만 차례로 보내고 끝내기 (여러 번 줄 수 있음, 생략하면 대화창)")
@@ -225,6 +227,32 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-docs", action="store_true", help="문서 기반 합성 대화를 쓰지 않기")
     s.add_argument("--max-seconds", type=float)
     _add_device_flag(s)
+
+    s = sub.add_parser("train-slm-dpo", help="자체 언어 모델 선호도 학습(DPO, 실험): 수학·논리 정답 vs 오답 + preference.jsonl")
+    s.add_argument("--base", type=int, metavar="MODEL_ID")
+    s.add_argument("--pairs", type=int, help="규칙 기반 선호도 쌍 수 (기본 2000)")
+    s.add_argument("--epochs", type=float)
+    s.add_argument("--lr", type=float, help="기본 0.000005")
+    s.add_argument("--beta", type=float, help="기본 0.1")
+    _add_device_flag(s)
+
+    s = sub.add_parser("train-slm-rlvr", help="자체 언어 모델 검증 가능한 보상 강화학습(RLVR, 실험): 수학·논리 자동 채점")
+    s.add_argument("--base", type=int, metavar="MODEL_ID")
+    s.add_argument("--steps", type=int, help="기본 200")
+    s.add_argument("--samples", type=int, help="문제마다 뽑는 답 수 (기본 4)")
+    s.add_argument("--lr", type=float)
+    s.add_argument("--kl", type=float, help="기준 모델과의 KL 벌점 (기본 0.02)")
+    s.add_argument("--max-seconds", type=float)
+    _add_device_flag(s)
+
+    s = sub.add_parser("slm-eval", help="자체 언어 모델 평가 (퍼플렉시티·수학·논리·정체성·암기·개인정보·속도)")
+    s.add_argument("--model-id", type=int)
+    s.add_argument("--n-tasks", type=int, help="수학·논리 문제 수 (기본 40)")
+    s.add_argument("--compare", action="store_true", help="평가한 모든 자체 언어 모델 비교표만 보기")
+
+    s = sub.add_parser("slm-export", help="자체 언어 모델 내보내기 (ONNX·FP16·BF16·INT8·INT4·모델 카드·독립 실행 ZIP)")
+    s.add_argument("--model-id", type=int)
+    s.add_argument("--formats", help="쉼표로 구분: onnx,fp16,bf16,q8,q4,card,standalone (기본 전부)")
 
     s = sub.add_parser("train-lora", aliases=["train-pc"], help="PC용 LoRA 학습")
     s.add_argument("--base-model")
@@ -355,6 +383,18 @@ def cmd_chat(app, args) -> int:
 
     def say(text: str) -> None:
         history.append({"role": "user", "content": text})
+        if getattr(args, "engine", "lora") == "slm" and getattr(args, "reasoning", None) not in (None, "instant"):
+            try:
+                r = app.chat(history, "slm", args.model_id, None, {**gen, "reasoning": args.reasoning})
+            except ValueError as e:
+                history.pop()
+                print(f"오류: {e}")
+                return
+            st = r.get("stats") or {}
+            print(f"{name}: {r['answer']}\n  ({r['reasoning']['mode']} · 후보 {st.get('candidates')}개 · "
+                  f"{st.get('seconds')}초{' · 조기 종료' if st.get('early_stop') else ''})")
+            history.append({"role": "assistant", "content": r["answer"]})
+            return
         if getattr(args, "engine", "lora") == "slm":       # 실시간 스트리밍
             from .slm_chat import chat_stream
             try:
@@ -524,6 +564,8 @@ def cmd_models(app, args) -> int:
 
 KIND_LABELS = {"collect_links": "링크 수집", "collect_search": "검색 수집", "ingest_path": "파일 가져오기",
                "index_embeddings": "의미 검색 색인", "build_qa": "Q&A 데이터 생성", "build_chat": "대화 데이터 생성", "train_tiny": "소형 AI 학습", "train_slm": "자체 언어 모델 학습", "train_slm_sft": "자체 언어 모델 대화 학습",
+               "train_slm_dpo": "자체 언어 모델 DPO", "train_slm_rlvr": "자체 언어 모델 RLVR", "slm_eval": "자체 언어 모델 평가",
+               "slm_export": "자체 언어 모델 내보내기",
                "train_lora": "LoRA 학습", "autolearn_train": "자율 학습(학습)", "finalize_learning": "학습 종료·결과 내보내기",
                "export": "외장 저장 내보내기", "train_mobile": "소형 AI 학습", "train_pc": "LoRA 학습"}
 STATUS_LABELS = {"queued": "대기", "running": "진행 중", "paused": "일시정지", "done": "완료", "failed": "실패",
@@ -840,6 +882,23 @@ def _dispatch(app, args) -> int:
                                          "init_from_model_id": args.init_from}.items() if v is not None})
         app.plan_slm(params)
         return _train_cli(app, args, "train_slm", params)
+    if cmd in ("train-slm-dpo", "train-slm-rlvr"):
+        keys = ("pairs", "epochs", "lr", "beta") if cmd == "train-slm-dpo" else ("steps", "samples", "lr", "kl", "max_seconds")
+        params = {k: getattr(args, k) for k in keys if getattr(args, k, None) is not None}
+        params.update({k: v for k, v in {"base_model_id": args.base, "device": args.device}.items() if v is not None})
+        app._pick_model(params.get("base_model_id"), ("slm",), "slm")
+        return _train_cli(app, args, cmd.replace("-", "_"), params)
+    if cmd == "slm-eval":
+        if args.compare:
+            print(json.dumps(app.slm_evals(), ensure_ascii=False, indent=2))
+            return 0
+        params = {k: v for k, v in {"model_id": args.model_id, "n_tasks": args.n_tasks}.items() if v is not None}
+        return _print_job(jobs.run_inline("slm_eval", params))
+    if cmd == "slm-export":
+        params = {"model_id": args.model_id} if args.model_id else {}
+        if args.formats:
+            params["formats"] = [x.strip() for x in args.formats.split(",") if x.strip()]
+        return _print_job(jobs.run_inline("slm_export", params))
     if cmd == "train-slm-sft":
         params = {k: v for k, v in {"base_model_id": args.base, "epochs": args.epochs, "lr": args.lr,
                                     "batch_size": args.batch_size, "grad_accum": args.grad_accum,

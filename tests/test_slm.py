@@ -435,3 +435,109 @@ class TestSFT(unittest.TestCase):
                 app.plan_slm_sft({"replay_ratio": 2})
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestTasks(unittest.TestCase):
+    def test_tasks_verified_and_particles(self):
+        from learnbox import slm_tasks
+        ts = slm_tasks.make_tasks(60, 2)
+        self.assertTrue(all(slm_tasks.check(t, slm_tasks.format_answer(t)) for t in ts))
+        self.assertFalse(any("은는" in t["question"] or "하은는" in t["question"] for t in ts))
+        self.assertEqual(slm_tasks.extract_answer("풀이\n답: 42개"), "42")
+        self.assertEqual(slm_tasks.extract_answer("답: 지영"), "지영")
+        r = random.Random(0)
+        for t in ts[:20]:
+            self.assertFalse(slm_tasks.check(t, slm_tasks.wrong_answer(t, r)))
+
+    def test_reason_helpers(self):
+        from learnbox import slm_reason
+        self.assertEqual(slm_reason._expr_answer("(3 + 4) * 2 는 얼마야?"), "14")
+        self.assertIsNone(slm_reason._expr_answer("__import__('os') 는 얼마야?"))
+        self.assertIsNone(slm_reason._expr_answer("2 ** 99999 는 얼마야?"))
+        self.assertEqual(slm_reason.difficulty("안녕")["mode"], "instant")
+        self.assertNotEqual(slm_reason.difficulty("왜 그런지 단계별로 설명하고 12 * 7 + 3 을 계산해서 비교해 줘")["mode"],
+                            "instant")
+
+
+@unittest.skipUnless(HAS_TORCH, "torch 필요")
+class TestPhase2(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from learnbox.app import App
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.app = App(cls.tmp / "data")
+        r = random.Random(1)
+        for i, t in enumerate(corpus(150)):
+            cls.app.db.add_document(f"file://d{i}", r.choice(WORDS) + f" {i}", t, "file")
+        j = cls.app.jobs.run_inline("train_slm", {"vocab_size": 512, "d_model": 64, "n_layer": 2, "n_head": 4,
+                                                  "n_kv_head": 2, "seq_len": 128, "batch_size": 8, "grad_accum": 1,
+                                                  "epochs": 1, "device": "cpu"})
+        assert j["status"] == "done", j["message"]
+        j = cls.app.jobs.run_inline("train_slm_sft", {"epochs": 1, "batch_size": 8, "grad_accum": 1, "device": "cpu",
+                                                      "synth_count": 100, "docs_limit": 50})
+        assert j["status"] == "done", j["message"]
+        cls.sft = j["result"]
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_sft_used_synthetic(self):
+        self.assertGreater(self.sft["data"]["sources"].get("synthetic", 0), 0)
+
+    def test_reasoning_modes(self):
+        msgs = [{"role": "user", "content": "(3 + 4) * 2 는 얼마야?"}]
+        r = self.app.chat(msgs, "slm", None, None, {"reasoning": "medium", "show_reasoning": True, "seed": 1,
+                                                   "max_new": 20})
+        self.assertEqual(r["reasoning"]["mode"], "medium")
+        self.assertTrue(1 <= r["stats"]["candidates"] <= 4)
+        self.assertTrue(r["reasoning"]["candidates"])
+        self.assertIn("14", r["answer"])         # 자체 검증(계산) 결과가 붙거나 맞는 후보가 뽑힘
+        r = self.app.chat(msgs, "slm", None, None, {"reasoning": "auto", "max_new": 10})
+        self.assertIn(r["reasoning"]["mode"], ("instant", "low", "medium", "high"))
+        with self.assertRaises(ValueError):
+            self.app.chat(msgs, "slm", None, None, {"reasoning": "huge"})
+
+    def test_dpo_rlvr_eval_export(self):
+        j = self.app.jobs.run_inline("train_slm_dpo", {"pairs": 40, "batch_size": 4, "device": "cpu"})
+        self.assertEqual(j["status"], "done", j["message"])
+        self.assertEqual(j["result"]["stage"], "dpo")
+        self.assertIn("pref_acc_after", j["result"])
+        j = self.app.jobs.run_inline("train_slm_rlvr", {"steps": 2, "tasks_per_step": 2, "samples": 2,
+                                                        "max_new": 8, "device": "cpu"})
+        self.assertEqual(j["status"], "done", j["message"])
+        self.assertEqual(j["result"]["stage"], "rlvr")
+        mid = j["result"]["model_id"]
+        j = self.app.jobs.run_inline("slm_eval", {"model_id": mid, "n_tasks": 6})
+        self.assertEqual(j["status"], "done", j["message"])
+        ev = j["result"]
+        self.assertTrue("test_loss" in ev or "val_loss" in ev)
+        for k in ("math_acc", "logic_acc", "hangul_ratio", "pii_found", "memorization_rate",
+                  "tokens_per_sec", "identity"):
+            self.assertIn(k, ev)
+        self.assertTrue(any(e["model_id"] == mid for e in self.app.slm_evals()))
+        j = self.app.jobs.run_inline("slm_export", {"model_id": mid, "formats": ["fp16", "q8", "q4", "card",
+                                                                                 "standalone", "onnx"]})
+        self.assertEqual(j["status"], "done", j["message"])
+        res = j["result"]
+        self.assertTrue(Path(res["zip"]).is_file())
+        self.assertIn("MODEL_CARD.md", res["files"])
+        self.assertIn("standalone/run.py", res["files"])
+        if res.get("loss_fp32") is not None:
+            self.assertLess(abs(res["loss_q8"] - res["loss_fp32"]), 0.2)
+
+    def test_quantize_roundtrip(self):
+        import torch
+        from learnbox import slm_export
+        sd = {"a.weight": torch.randn(64, 128), "emb.weight": torch.randn(300, 64), "n.weight": torch.ones(64)}
+        for bits, tol in ((8, 0.05), (4, 0.6)):
+            back = slm_export.dequantize_state(slm_export.quantize_state(sd, bits))
+            self.assertLess((back["a.weight"] - sd["a.weight"]).abs().max().item(), tol)
+            self.assertIs(back["head.weight"], back["emb.weight"])
+
+    def test_int8_inference(self):
+        from learnbox import slm_export
+        mid = [m for m in self.app.db.list_models() if m["kind"] == "slm"][0]
+        model, tok = slm_export.load_int8(mid["path"])
+        r = slm.generate_text(model, tok, "오늘은", slm.GenConfig(max_new=5, seed=0))
+        self.assertIsInstance(r["text"], str)

@@ -234,6 +234,45 @@ LearnBox 실행 중: http://127.0.0.1:8750
 
 같은 토큰 묶음이 3번 연달아 나오면 멈춥니다(무한 반복 방지). 결과에 초당 생성 토큰과 첫 토큰 시간을 함께 돌려줍니다.
 
+#### SLM 추론 모드 · 고급 학습 · 평가 · 내보내기
+
+- **추론 모드** ([대화] 탭 **추론 강도**, API `reasoning`, 터미널 `chat --engine slm --reasoning medium`):
+
+  | 모드 | 후보 수 |
+  |---|---|
+  | Instant | 1 |
+  | Thinking Low | 2 |
+  | Thinking Medium | 4 |
+  | Thinking High | 8 |
+  | Thinking Extra High | 12 |
+  | Auto | 질문 난이도를 보고 자동 선택 |
+
+  - **후보 고르기:** 서로 다른 난수로 후보를 만들고, 모델 자신감(평균 로그확률)과 최종 답 다수결로 점수를 매깁니다.
+  - **자체 오류 감지:** 반복, 빈 답, 깨진 글자를 감점합니다. 계산식 질문은 식을 직접 계산해 맞는 후보를 고르고, 맞는 후보가 없으면 검토 줄을 붙입니다.
+  - **조기 종료:** 앞 후보 3개가 같은 답이면 나머지는 만들지 않습니다.
+  - **불확실성 표시:** 표가 갈리거나 자신감이 낮으면 "확실하지 않은 답변"으로 표시하고, **답변 보류**를 켜면 "잘 모르겠습니다"라고 답합니다.
+  - 추론 토큰 예산(`reasoning_budget`), 최대 시간(`max_reasoning_seconds`), 추론 과정 표시(`show_reasoning`)를 정할 수 있습니다.
+- **자동 검증 데이터** (`learnbox/slm_tasks.py`): 사칙연산, 한국어 문장제, 크기 비교, 수열, 참/거짓 문제를 규칙으로 만들고 정답을 자동 채점합니다. SFT에 섞을 때는 `synth_max_ratio`(기본 0.5)로 전체에서 합성 데이터 비율을 제한합니다.
+- **DPO** (`train-slm-dpo`, 실험): 좋은 답(풀이+정답)과 오답을 쌍으로 학습합니다. 직접 쓴 쌍은 `datasets/preference.jsonl`에 `{"prompt","chosen","rejected"}` 형식으로 넣습니다. 학습 전후 선호 정확도를 기록합니다.
+- **RLVR** (`train-slm-rlvr`, 실험): GRPO 방식입니다. 문제마다 답을 여러 개 뽑아 자동 채점(정답 1, 형식만 맞으면 0.1)하고 그룹 평균보다 나은 답을 강화합니다. 기준 모델과 멀어지지 않도록 KL 벌점을 둡니다. 학습 전후 정답률을 기록합니다.
+- **평가** (모델 카드 **평가하기**, `slm-eval`, 비교표 `slm-eval --compare`, API `GET /api/slm/evals`). 항목:
+  - 퍼플렉시티
+  - 수학·논리 정답률, 형식 지키기
+  - 정체성
+  - 한글 비율, 깨진 글자 비율, 반복 비율
+  - 학습 데이터 암기 비율
+  - 개인정보(이메일·전화·주민번호 모양) 발견 수
+  - 초당 생성 토큰, 첫 토큰 시간
+
+  결과는 모델 폴더 `eval.json`에 저장합니다.
+- **내보내기** (모델 카드 **내보내기**, `slm-export`). 결과는 `export/`에 모이고 `export.zip`으로 받습니다.
+  - ONNX: onnxruntime으로 PyTorch와 비교 검증합니다.
+  - FP16·BF16 가중치
+  - INT8·INT4 가중치 양자화: 양자화 전후 손실을 함께 기록합니다.
+  - CPU INT8 추론: `slm_export.load_int8`(동적 양자화)
+  - 모델 카드 `MODEL_CARD.md`
+  - 독립 실행 코드 `standalone/run.py`: learnbox 없이 `pip install torch numpy`만으로 이어 쓰기와 대화를 할 수 있습니다.
+
 ### LoRA 학습 (공개 모델 + 내 자료)
 
 - **GPU QLoRA (선택):** 코랩 NVIDIA GPU에서 `pip install bitsandbytes accelerate` 후 `data/config.json`의 `lora_training.qlora`를 `true`로 설정하면 기반 모델을 4비트 NF4로 불러옵니다. 기본값은 `false`입니다. TPU에서는 `false`로 설정하세요. QLoRA는 메모리를 줄이지만 속도나 품질 향상을 보장하지 않습니다. QLoRA 체크포인트 재개에도 CUDA와 두 패키지가 필요합니다.
@@ -530,7 +569,11 @@ python -m learnbox device [--json]
 python -m learnbox train-tiny [--preset ...] [--d-model ...] [--steps N] [--batch-size N] [--lr X] [--resume 모델번호] [--checkpoint-minutes N] [--device 장치]
 python -m learnbox train-slm [--preset slm-5m|slm-10m|slm-20m] [--epochs X] [--batch-size N] [--grad-accum N] [--lr X] [--seq-len N] [--vocab-size N] [--data-dir 폴더] [--resume-checkpoint 폴더] [--max-seconds N] [--target-params N] [--qk-norm 0|1] [--window N] [--early-stop N] [--checkpoint-steps N] [--max-tokens N] [--grad-checkpointing] [--init-from 모델번호] [--checkpoint-minutes N] [--device 장치]
 python -m learnbox train-slm-sft [--base 모델번호] [--epochs X] [--lr X] [--batch-size N] [--replay-ratio 0~1] [--train-layers N] [--no-docs] [--device 장치]
-python -m learnbox chat --engine slm [--model-id N] [--temperature X] [--top-p X] [--max-new N]
+python -m learnbox chat --engine slm [--model-id N] [--temperature X] [--top-p X] [--max-new N] [--reasoning instant|low|medium|high|xhigh|auto]
+python -m learnbox train-slm-dpo [--base 모델번호] [--pairs N] [--epochs X] [--lr X] [--beta X]
+python -m learnbox train-slm-rlvr [--base 모델번호] [--steps N] [--samples N] [--lr X] [--kl X] [--max-seconds N]
+python -m learnbox slm-eval [--model-id N] [--n-tasks N] [--compare]
+python -m learnbox slm-export [--model-id N] [--formats onnx,fp16,bf16,q8,q4,card,standalone]
 python -m learnbox train-lora [--base-model ID] [--lora-r N] [--max-steps N] [--seq-len N] [--resume 모델번호] [--no-qa] [--checkpoint-minutes N] [--device 장치] [--amp auto|fp16|off|fp32]
 python -m learnbox jobs [--limit N] | resume-job <작업 번호> [--device 장치]
 python -m learnbox index-embeddings

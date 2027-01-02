@@ -1743,6 +1743,18 @@ $("#slm-form").addEventListener("submit", async (e) => {
   if (dev) body.device = dev;
   try { const r = await post("/api/train/slm", body); jobToast(`자체 언어 모델 학습 작업 #${r.job_id} 시작.`); } catch (err) { toast(err.message, 7000); }
 });
+$("#slm-adv-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const kind = $("#adv-kind").value;
+  const body = {};
+  if ($("#adv-base").value) body.base_model_id = Number($("#adv-base").value);
+  const n = intVal("#adv-n"), lr = Number($("#adv-lr").value);
+  if (n) body[kind === "dpo" ? "pairs" : "steps"] = n;
+  if (lr > 0) body.lr = lr;
+  const dev = selDevice("#adv-device");
+  if (dev) body.device = dev;
+  try { const r = await post(`/api/train/slm-${kind}`, body); jobToast(`${kind.toUpperCase()} 작업 #${r.job_id} 시작.`); } catch (err) { toast(err.message, 7000); }
+});
 $("#slm-sft-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const body = { use_docs: $("#sft-docs").checked };
@@ -1761,7 +1773,7 @@ $("#slm-sft-form").addEventListener("submit", async (e) => {
 });
 function fillSlmSelects() {
   const list = S.models.filter((m) => m.kind === "slm");
-  for (const [sel, first] of [["#sft-base", "가장 최근 자체 언어 모델"], ["#slm-init", "새로 학습 (무작위 가중치)"]]) {
+  for (const [sel, first] of [["#sft-base", "가장 최근 자체 언어 모델"], ["#slm-init", "새로 학습 (무작위 가중치)"], ["#adv-base", "가장 최근 자체 언어 모델"]]) {
     const el = $(sel); if (!el) continue;
     const cur = el.value;
     el.innerHTML = `<option value="">${first}</option>` + list.map((m) => `<option value="${num(m.id)}">#${num(m.id)} ${esc(m.name)}${(m.info || {}).stage === "sft" ? " · 대화" : ""}</option>`).join("");
@@ -1848,7 +1860,15 @@ function fillChatModels() {
   if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
   $("#chat-engine").value = CHAT.engine;
   $("#chat-gen").hidden = CHAT.engine !== "slm";
+  $("#chat-reason-row").hidden = CHAT.engine !== "slm";
   $("#chat-context").closest("label").hidden = CHAT.engine === "slm";
+}
+function reasoningHtml(r) {
+  if (!r) return "";
+  const head = `<span class="badge">${esc({ low: "Thinking Low", medium: "Thinking Medium", high: "Thinking High", xhigh: "Thinking Extra High" }[r.mode] || r.mode)}</span>${r.uncertain ? ' <span class="badge">불확실</span>' : ""}${r.abstained ? ' <span class="badge">답변 보류</span>' : ""}`;
+  const c = r.candidates || [];
+  if (!c.length) return `<div class="small muted">${head}</div>`;
+  return `<details class="small"><summary>${head} 추론 과정 (후보 ${c.length}개)</summary><ol>${c.map((x) => `<li><span class="muted">점수 ${esc(x.score)} · 자신감 ${esc(x.logprob)} · 표 ${esc(x.vote)}${x.verified === true ? " · 검증 통과" : x.verified === false ? " · 검증 실패" : ""}${(x.problems || []).length ? " · " + esc(x.problems.join(", ")) : ""}</span><br>${esc(x.text)}</li>`).join("")}</ol></details>`;
 }
 function genSettings() {
   const out = {};
@@ -1885,7 +1905,7 @@ function renderChat() {
     const used = srcs.map((s, i) => [s, i + 1]).filter(([, n]) => cited.has(n));
     const srcHtml = used.length ? `<ol class="srcs small">${used.map(([s, n]) => `<li><span class="n">[${n}]</span>${docButton(s)}</li>`).join("")}</ol>` : "";
     return `<div class="bubble ${m.role === "user" ? "user" : "assistant"}"><div class="who">${m.role === "user" ? "나" : esc(name)}</div>
-      <div class="text">${m.role === "user" ? esc(m.content).replace(/\n/g, "<br>") : m.engine === "slm" ? mdLite(m.content) + (m.streaming ? '<span class="spinner" aria-hidden="true"></span>' : "") : chatText(m.content, srcs.length)}</div>${srcHtml}</div>`;
+      <div class="text">${m.role === "user" ? esc(m.content).replace(/\n/g, "<br>") : m.engine === "slm" ? mdLite(m.content) + (m.streaming ? '<span class="spinner" aria-hidden="true"></span>' : "") : chatText(m.content, srcs.length)}</div>${srcHtml}${reasoningHtml(m.reasoning)}</div>`;
   });
   if (!rows.length) rows.push(`<p class="muted">${esc(name)}에게 말을 걸어 보세요. 예: "안녕 넌 누구야"</p>`);   // '에게'는 받침과 무관
   if (CHAT.busy && !CHAT.ctrl) rows.push(`<div class="bubble assistant pending"><span class="spinner" aria-hidden="true"></span>답변을 만드는 중…</div>`);
@@ -1923,7 +1943,9 @@ async function streamChat(body, target) {
         if (!line.trim()) continue;
         const ev = JSON.parse(line);
         if (ev.error) throw new Error(ev.error);
+        if (ev.thinking) { CHAT.thinking = ev.thinking; $("#chat-stats").textContent = "생각하는 중: " + ev.thinking; }
         if (ev.delta) { target.content += ev.delta; renderChat(); }
+        if (ev.done && ev.reasoning) target.reasoning = ev.reasoning;
         if (ev.done) { if (typeof ev.text === "string") target.content = (target.prefix || "") + ev.text; CHAT.stats = ev; }
       }
     }
@@ -1947,6 +1969,8 @@ async function slmReply(cont) {
   }
   target.streaming = true;
   const body = { messages: msgs, engine: "slm", ...genSettings() };
+  const mode = $("#chat-reasoning").value;
+  if (mode && mode !== "instant" && !cont) { body.reasoning = mode; body.show_reasoning = $("#chat-show-reasoning").checked; body.abstain = $("#chat-abstain").checked; }
   const mid = $("#chat-model").value;
   if (mid) body.model_id = Number(mid);
   CHAT.busy = true; CHAT.stats = null;
@@ -2702,6 +2726,17 @@ function modelCardHtml(m) {
           <button type="submit" class="secondary small">PC에서 생성</button></div>
         <pre class="out" hidden aria-live="polite"></pre>
       </form>`;
+    const ev = i.eval || null;
+    if (ev) h += `<details open><summary>평가 결과</summary><dl class="kv small">${[
+      ["퍼플렉시티", ev.test_ppl ?? ev.val_ppl], ["수학 정답률", ev.math_acc], ["논리 정답률", ev.logic_acc], ["형식 지키기", ev.format_follow],
+      ["정체성", ev.identity], ["한글 비율", ev.hangul_ratio], ["반복 비율", ev.repeat_rate], ["암기 비율", ev.memorization_rate],
+      ["초당 토큰", ev.tokens_per_sec], ["개인정보 발견", ev.pii_found ? Object.values(ev.pii_found).reduce((a, b) => a + b, 0) : null],
+    ].filter((r) => r[1] != null).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></details>`;
+    h += `<div class="model-actions row wrap gap admin-only">
+        <button type="button" class="secondary small" data-act="slm-eval" data-id="${id}">평가하기</button>
+        <button type="button" class="secondary small" data-act="slm-export" data-id="${id}">내보내기 (ONNX·INT8·INT4·카드·ZIP)</button>
+        ${i.exported ? `<button type="button" class="secondary small" data-act="slm-download" data-id="${id}">ZIP 받기</button>` : ""}
+        <button type="button" class="secondary small" data-act="slm-chat" data-id="${id}">이 모델과 대화</button></div>`;
     if (Array.isArray(i.samples) && i.samples.length) h += `<details><summary>예시 생성 ${i.samples.length}개</summary><ul class="small">${i.samples.map((x) => `<li><b>${esc(x.prompt)}</b>${esc(x.text || "")}</li>`).join("")}</ul></details>`;
   } else if (kind === "tiny") {
     if (hasOnnx(m)) {
@@ -3153,6 +3188,28 @@ const ACTIONS = {
   },
   "job-op": (el) => jobAction(el),
   "get-model": (el) => downloadModelToDevice(Number(el.dataset.id), el),
+  "slm-eval": async (el) => {
+    try { const r = await post("/api/slm/eval", { model_id: Number(el.dataset.id) }); jobToast(`평가 작업 #${r.job_id} 시작.`); } catch (e) { toast(e.message, 6000); }
+  },
+  "slm-export": async (el) => {
+    try { const r = await post("/api/slm/export", { model_id: Number(el.dataset.id) }); jobToast(`내보내기 작업 #${r.job_id} 시작. 끝나면 모델 카드에서 ZIP을 받으세요.`); } catch (e) { toast(e.message, 6000); }
+  },
+  "slm-download": async (el) => {
+    try {
+      const r = await fetch(`/api/slm/export/${Number(el.dataset.id)}/download`, { headers: S.token ? { Authorization: "Bearer " + S.token } : {} });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `오류 ${r.status}`);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(await r.blob());
+      a.download = `slm-${Number(el.dataset.id)}-export.zip`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    } catch (e) { toast(e.message, 6000); }
+  },
+  "slm-chat": (el) => {
+    CHAT.engine = "slm"; store("lb_chat_engine", "slm");
+    switchTab("chat");
+    loadChat().then(() => { $("#chat-model").value = String(Number(el.dataset.id)); });
+  },
   "ask-with": (el) => {
     SS.engine = "lora"; store("lb_engine", "lora");
     switchTab("search");

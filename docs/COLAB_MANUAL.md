@@ -534,6 +534,12 @@ c.update({'lora_training': {'qlora': False}})
 - 대화 화면 기능: 실시간 스트리밍, 생성 중단, 답변 다시 만들기, 이어서 생성, 생성 설정(Temperature·Top-P·Min-P·벌점·Beam).
 - 소형 모델은 문장이 어색할 수 있습니다. 검증 손실이 내려가는지와 예시 답변을 보고 Epoch나 자료를 늘리세요.
 
+### 7-3-5. 추론 모드 · 고급 학습 · 평가 · 내보내기 (자체 언어 모델)
+
+- 추론 모드: [대화] 탭 → 자체 언어 모델 → **추론 강도**(Instant·Auto·Thinking Low~Extra High). 후보를 여러 개 만들어 가장 나은 답을 고릅니다. 강도가 높을수록 느립니다.
+- 권장 순서: 사전 학습 → 대화 학습(SFT, 수학·논리 합성 포함) → **평가하기** → 필요하면 DPO나 RLVR(실험) → 다시 평가해 비교.
+- 평가와 내보내기는 [모델] 탭 모델 카드의 버튼으로 합니다. 내보낸 ZIP은 **ZIP 받기**로 받습니다.
+
 ### 7-4. 학습 결과 보관
 
 완료된 모델은 `/content/data/models`에 저장됩니다. [10. 백업](#10-백업)으로 드라이브에 옮기세요.
@@ -1417,6 +1423,32 @@ print(c['ingest'])
 자체 언어 모델 목표 크기 자동 설정 (약 800만, Early Stopping 3):
 ```
 !cd /content/claud && setsid nohup python -m learnbox --data /content/data train-slm --target-params 8000000 --epochs 2 --early-stop 3 --checkpoint-minutes 5 > /content/slm.log 2>&1 < /dev/null &
+```
+
+자체 언어 모델 평가 (가장 최근 SLM):
+```
+!cd /content/claud && python -m learnbox --data /content/data slm-eval
+```
+
+자체 언어 모델 평가 비교표:
+```
+!cd /content/claud && python -m learnbox --data /content/data slm-eval --compare
+```
+
+자체 언어 모델 RLVR (실험, 200단계):
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-slm-rlvr --steps 200 > /content/rlvr.log 2>&1 < /dev/null &
+```
+
+자체 언어 모델 DPO (실험):
+```
+!cd /content/claud && setsid nohup python -m learnbox --data /content/data train-slm-dpo --pairs 2000 > /content/dpo.log 2>&1 < /dev/null &
+```
+
+자체 언어 모델 내보내기 (ZIP을 드라이브로 복사):
+```
+!cd /content/claud && python -m learnbox --data /content/data slm-export
+!cp /content/data/models/slm-*/export.zip /content/drive/MyDrive/LearnBox/ 2>/dev/null; ls -la /content/drive/MyDrive/LearnBox/*.zip
 ```
 
 자체 언어 모델 진행 확인:

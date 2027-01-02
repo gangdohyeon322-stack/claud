@@ -45,7 +45,9 @@ DEFAULTS: dict = {
     },
     # 자체 언어 모델 대화 학습(SFT). replay_ratio: 사전 학습 자료 복습 비율(망각 방지), train_layers: 위쪽 N층만(0=전체)
     "slm_sft": {"epochs": 3.0, "lr": 1e-4, "batch_size": 8, "grad_accum": 2, "replay_ratio": 0.2, "train_layers": 0,
-                "use_chat": True, "use_sft": True, "use_docs": True, "docs_limit": 3000, "early_stop_patience": 3},
+                "use_chat": True, "use_sft": True, "use_docs": True, "docs_limit": 3000, "early_stop_patience": 3,
+                # 수학·논리 합성 대화(정답 자동 검증). synth_max_ratio: 전체에서 합성 데이터가 차지할 최대 비율
+                "use_synth": True, "synth_count": 2000, "synth_max_ratio": 0.5},
     "tiny_training": {
         "preset": "auto",  # auto | nano | mini | small | base | large | custom
         "d_model": 0, "n_layer": 0, "n_head": 0, "seq_len": 0, "vocab_size": 0,  # 0이면 preset 값 사용
